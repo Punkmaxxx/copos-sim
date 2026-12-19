@@ -281,6 +281,9 @@ CREATE TABLE IF NOT EXISTS import_log (
     source TEXT DEFAULT '',
     detail TEXT DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS idx_sales_lines_item_date ON sales_lines(item_code, sale_date);
+CREATE INDEX IF NOT EXISTS idx_sales_lines_date ON sales_lines(sale_date);
+CREATE INDEX IF NOT EXISTS idx_items_category ON items(category_code);
 """
 
 
@@ -315,6 +318,29 @@ class CoPOSSim:
             if row is None:
                 self.conn.execute("INSERT INTO meta(key, value) VALUES(?, ?)", (k, v))
         self.conn.commit()
+
+    def _move_item_references(self, old_code: str, new_code: str) -> None:
+        """Move sales history and merge count snapshots when an item is renamed."""
+        if old_code == new_code:
+            return
+        self.conn.execute(
+            "UPDATE sales_lines SET item_code=? WHERE item_code=?", (new_code, old_code))
+        for row in self.conn.execute(
+                "SELECT count_month, qty FROM counts WHERE code=?", (old_code,)).fetchall():
+            ex = self.conn.execute(
+                "SELECT 1 FROM counts WHERE count_month=? AND code=?",
+                (row["count_month"], new_code)).fetchone()
+            if ex:
+                self.conn.execute(
+                    "UPDATE counts SET qty=qty+? WHERE count_month=? AND code=?",
+                    (row["qty"] or 0, row["count_month"], new_code))
+                self.conn.execute(
+                    "DELETE FROM counts WHERE count_month=? AND code=?",
+                    (row["count_month"], old_code))
+            else:
+                self.conn.execute(
+                    "UPDATE counts SET code=? WHERE count_month=? AND code=?",
+                    (new_code, row["count_month"], old_code))
 
     def get_meta(self, key: str, default: str = "") -> str:
         row = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
@@ -495,6 +521,7 @@ class CoPOSSim:
                 if old_row and not self.conn.execute("SELECT 1 FROM items WHERE code=?", (code,)).fetchone():
                     self.conn.execute("UPDATE items SET code=?, updated_at=? WHERE code=?",
                                       (code, ts, old_code))
+                    self._move_item_references(old_code, code)
                     # continue treating this row as an update of the renamed item
                     old_code = ""
                 elif old_row:
@@ -645,8 +672,9 @@ class CoPOSSim:
         rows = codec.parse_counts_text(text)
         month = month or today_iso()[:7]
         ts = now_iso()
-        matched = 0
+        updated = 0
         unknown: list[str] = []
+        invalid: list[str] = []
         for r in rows:
             code = (r.get("code") or "").strip()
             if not code:
@@ -655,7 +683,11 @@ class CoPOSSim:
             if item is None:
                 unknown.append(code)
                 continue
-            qty = parse_number(r.get("quantity")) or 0.0
+            raw_qty = parse_number(r.get("quantity"))
+            if raw_qty is not None and raw_qty < 0:
+                invalid.append(code)
+                continue
+            qty = raw_qty or 0.0
             self.conn.execute(
                 "UPDATE items SET qty_on_hand=?, updated_at=? WHERE code=?",
                 (qty, ts, item["code"]),
@@ -666,9 +698,10 @@ class CoPOSSim:
                    qty=excluded.qty, description=excluded.description, imported_at=excluded.imported_at""",
                 (month, item["code"], qty, item["description"] or r.get("description", ""), ts),
             )
-            matched += 1
+            updated += 1
         self.conn.commit()
-        res = {"kind": "counts", "parsed": len(rows), "month": month, "matched": matched, "unknown": unknown}
+        res = {"kind": "counts", "parsed": len(rows), "month": month, "matched": updated,
+               "unknown": unknown, "invalid": invalid}
         if source:
             self.log_import("counts", source, res)
         return res
@@ -694,12 +727,15 @@ class CoPOSSim:
         parsed = 0
         existing_codes = {r[0] for r in self.conn.execute("SELECT code FROM items").fetchall()}
         used_ints = set()
+        current_ints: dict[str, int] = {}
         for r in self.conn.execute(
-                "SELECT item_int FROM items WHERE item_int IS NOT NULL AND item_int != ''").fetchall():
+                "SELECT code, item_int FROM items WHERE item_int IS NOT NULL AND item_int != ''").fetchall():
             try:
-                used_ints.add(int(float(r[0])))
+                iv = int(float(r["item_int"]))
             except (TypeError, ValueError):
-                pass
+                continue
+            used_ints.add(iv)
+            current_ints[r["code"]] = iv
         next_int = self._next_item_int()
         existing_cats = {r[0] for r in self.conn.execute("SELECT code FROM categories").fetchall()}
         next_cat_int = self._next_category_int()
@@ -723,17 +759,27 @@ class CoPOSSim:
                     updates["description"] = desc
                     if "active" in updates and updates["active"] in ("", None):
                         updates["active"] = ITEM_DEFAULTS["active"]
+                    if "item_int" in updates and updates["item_int"] not in (None, ""):
+                        try:
+                            new_int = int(float(updates["item_int"]))
+                        except (TypeError, ValueError):
+                            new_int = None
+                        own_int = current_ints.get(code)
+                        if new_int is not None and new_int in used_ints and new_int != own_int:
+                            while next_int in used_ints:
+                                next_int += 1
+                            new_int = next_int
+                            next_int += 1
+                        if new_int is not None:
+                            updates["item_int"] = new_int
+                            used_ints.add(new_int)
+                            current_ints[code] = new_int
                     if updates:
                         sets = ", ".join(f"{k}=?" for k in updates)
                         self.conn.execute(
                             f"UPDATE items SET {sets}, updated_at=? WHERE code=?",
                             list(updates.values()) + [ts, code])
                         updated += 1
-                        if "item_int" in updates and updates["item_int"] not in (None, ""):
-                            try:
-                                used_ints.add(int(updates["item_int"]))
-                            except (TypeError, ValueError):
-                                pass
                 else:
                     vals = {}
                     for k in ITEM_DB_KEYS:
@@ -870,12 +916,16 @@ class CoPOSSim:
 
     def sales_since(self, cutoff_iso: str, item_code: str | None = None) -> tuple[float, str]:
         """Net quantity sold (sales minus returns) since cutoff, plus last date."""
-        sql = """SELECT COALESCE(SUM(CASE WHEN txn_type='S' THEN qty ELSE -qty END), 0) AS qty,
-                        COALESCE(MAX(sale_date), '') AS last_date
-                 FROM sales_lines WHERE sale_date >= ?"""
+        sql = """SELECT COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END), 0) AS qty,
+                        COALESCE(MAX(l.sale_date), '') AS last_date
+                 FROM sales_lines l
+                 JOIN sales_headers h
+                   ON h.txn_type=l.txn_type AND h.sale_date=l.sale_date
+                  AND h.txn_no=l.txn_no AND h.register_no=l.register_no
+                WHERE l.sale_date >= ? AND COALESCE(h.void_flag,'') != 'Y'"""
         params: list = [cutoff_iso]
         if item_code is not None:
-            sql += " AND item_code=?"
+            sql += " AND l.item_code=?"
             params.append(item_code)
         row = self.conn.execute(sql, params).fetchone()
         return float(row["qty"] or 0), row["last_date"] or ""
@@ -886,13 +936,33 @@ class CoPOSSim:
         cut180 = (t - _dt.timedelta(days=183)).isoformat()
         cut90 = (t - _dt.timedelta(days=92)).isoformat()
         cut30 = (t - _dt.timedelta(days=30)).isoformat()
+        # One grouped pass for all items instead of four queries per item.
+        stats_rows = self.conn.execute(
+            """SELECT l.item_code,
+                      COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END), 0) AS all_qty,
+                      COALESCE(MAX(l.sale_date), '') AS all_last,
+                      COALESCE(SUM(CASE WHEN l.sale_date >= ? THEN
+                          CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END ELSE 0 END), 0) AS s6,
+                      COALESCE(SUM(CASE WHEN l.sale_date >= ? THEN
+                          CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END ELSE 0 END), 0) AS s3,
+                      COALESCE(SUM(CASE WHEN l.sale_date >= ? THEN
+                          CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END ELSE 0 END), 0) AS s30,
+                      COALESCE(MAX(CASE WHEN l.sale_date >= ? THEN l.sale_date ELSE '' END), '') AS last6
+                 FROM sales_lines l
+                 JOIN sales_headers h
+                   ON h.txn_type=l.txn_type AND h.sale_date=l.sale_date
+                  AND h.txn_no=l.txn_no AND h.register_no=l.register_no
+                WHERE COALESCE(h.void_flag,'') != 'Y'
+                GROUP BY l.item_code""",
+            (cut180, cut90, cut30, cut180)).fetchall()
+        stats = {r["item_code"]: r for r in stats_rows}
         rows = []
         for r in self.conn.execute("SELECT * FROM items ORDER BY code").fetchall():
-            s6, last_sold = self.sales_since(cut180, r["code"])
-            s3, _ = self.sales_since(cut90, r["code"])
-            s30, _ = self.sales_since(cut30, r["code"])
-            allq, all_last = self.sales_since("0000-00-00", r["code"])
-            last = last_sold or all_last
+            st = stats.get(r["code"])
+            s6 = float(st["s6"] or 0) if st else 0.0
+            s3 = float(st["s3"] or 0) if st else 0.0
+            s30 = float(st["s30"] or 0) if st else 0.0
+            last = (st["last6"] or st["all_last"] or "") if st else ""
             cost = r["unit_cost"] or 0.0
             srp = r["unit_srp"] or 0.0
             revenue = s6 * srp
@@ -1270,8 +1340,11 @@ class CoPOSSim:
         }
 
     def sales_summary(self, sale_date: str | None = None) -> dict:
-        where = " WHERE sale_date=?" if sale_date else ""
-        params = [sale_date] if sale_date else []
+        where = " WHERE COALESCE(void_flag,'') != 'Y'"
+        params: list = []
+        if sale_date:
+            where += " AND sale_date=?"
+            params.append(sale_date)
         rows = self.conn.execute(
             f"SELECT txn_type, COUNT(*) AS n, COALESCE(SUM(total_sale), 0) AS total, "
             f"COALESCE(SUM(sales_tax), 0) AS tax, COALESCE(SUM(items_count), 0) AS items "
@@ -1479,9 +1552,7 @@ class CoPOSSim:
         # edit (possibly rename)
         if code != old["code"]:
             self.conn.execute("UPDATE items SET code=? WHERE code=?", (code, old["code"]))
-            self.conn.execute("UPDATE sales_lines SET item_code=? WHERE item_code=?", (code, old["code"]))
-            self.conn.execute("UPDATE OR IGNORE counts SET code=? WHERE code=?", (code, old["code"]))
-            self.conn.execute("DELETE FROM counts WHERE code=?", (old["code"],))
+            self._move_item_references(old["code"], code)
         base = {k: old[k] for k in ITEM_DB_KEYS}
         for k in ITEM_DB_KEYS:
             if k in data:
@@ -1730,6 +1801,8 @@ class CoPOSSim:
     def backup_database(self, target_path: str) -> str:
         """Backup the simulator database with SQLite's consistent backup API."""
         target_path = os.path.abspath(target_path)
+        if target_path == os.path.abspath(self.path):
+            raise ValueError("backup target cannot be the live simulator database file")
         os.makedirs(os.path.dirname(target_path) or ".", exist_ok=True)
         self.conn.commit()
         dst = sqlite3.connect(target_path)

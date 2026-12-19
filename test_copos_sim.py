@@ -1484,7 +1484,9 @@ class GuiTests(unittest.TestCase):
             self._pump(app)
             res = app.do_import_file(out_counts)
             self.assertEqual(res["kind"], "counts")
-            self.assertEqual(app._last_import_result["matched"], 18)
+            # The demo has one negative-QOH item; file counts skip/report negative quantities.
+            self.assertEqual(app._last_import_result["matched"], 17)
+            self.assertEqual(len(app._last_import_result["invalid"]), 1)
             # import a modified item file (new item)
             modified = os.path.join(self.tmp, "ITEMS002.TXT")
             with open(out_items, "r", encoding="utf-8") as fh:
@@ -2057,6 +2059,65 @@ class GuiTests(unittest.TestCase):
         finally:
             app._on_close()
 
+
+
+class AuditHardeningTests(TempDBTestCase):
+    def test_template_rename_moves_sales_and_merges_counts(self):
+        code = make_gtin("610000001")
+        new_code = make_gtin("610000002")
+        self.sim.import_items_text(codec.write_table_text(
+            codec.ITEM_COLUMNS, [_item_row(code=code, description="Before", unit_srp="2.99")]))
+        self.sim.register_sale([{"code": code, "qty": 1}], sale_date="2026-12-19")
+        self.sim.record_count(code, 3, month="2026-12")
+        self.sim.conn.execute(
+            "INSERT INTO counts(count_month, code, qty, description, imported_at) VALUES(?,?,?,?,?)",
+            ("2026-12", new_code, 2.0, "orphan", "x"))
+        self.sim.conn.commit()
+        res = self.sim.import_items_text(codec.write_table_text(
+            codec.ITEM_COLUMNS, [_item_row(code=new_code, description="Renamed", old_code=code)]))
+        self.assertEqual(res["updated"], 1)
+        self.assertIsNone(self.sim.get_item(code))
+        self.assertIsNotNone(self.sim.get_item(new_code))
+        moved = self.sim.conn.execute(
+            "SELECT COUNT(*) FROM sales_lines WHERE item_code=?", (new_code,)).fetchone()[0]
+        self.assertEqual(moved, 1)
+        self.assertEqual(self.sim.conn.execute(
+            "SELECT COUNT(*) FROM sales_lines WHERE item_code=?", (code,)).fetchone()[0], 0)
+        crows = self.sim.conn.execute(
+            "SELECT qty FROM counts WHERE count_month='2026-12' AND code=?", (new_code,)).fetchall()
+        self.assertEqual(len(crows), 1)
+        self.assertEqual(crows[0][0], 5.0)
+        self.assertEqual(self.sim.conn.execute(
+            "SELECT COUNT(*) FROM counts WHERE code=?", (code,)).fetchone()[0], 0)
+        # voided sales disappear from all sales summaries/movement/sales_since
+        self.sim.void_sale("2026-12-19", txn_no=1)
+        self.assertEqual(self.sim.sales_summary()["sales_count"], 0)
+        self.assertEqual(self.sim.sales_since("0000-00-00", new_code)[0], 0.0)
+        mov = {r["code"]: r for r in codec.parse_movement_text(
+            self.sim.export_movement_text(today="2026-12-19"))}
+        self.assertEqual(mov[new_code]["sold_6mo"], 0.0)
+
+    def test_negative_counts_are_skipped_and_reported(self):
+        code = make_gtin("610000003")
+        self.sim.import_items_text(codec.write_table_text(
+            codec.ITEM_COLUMNS, [_item_row(code=code, description="Count Item", qty_on_hand="9")]))
+        text = codec.write_table_text(codec.COUNT_COLUMNS, [
+            {"code": code, "quantity": "-5", "description": "Count Item"},
+            {"code": code, "quantity": "4", "description": "Count Item"},
+        ])
+        res = self.sim.import_counts_text(text, month="2026-12")
+        self.assertEqual(res["matched"], 1)
+        self.assertEqual(res["invalid"], [code])
+        self.assertEqual(self.sim.get_item(code)["qty_on_hand"], 4.0)
+
+    def test_backup_rejects_live_database_target(self):
+        with self.assertRaises(ValueError):
+            self.sim.backup_database(self.db_path)
+
+    def test_sales_line_indexes_created(self):
+        names = {r[1] for r in self.sim.conn.execute("PRAGMA index_list('sales_lines')").fetchall()}
+        self.assertIn("idx_sales_lines_item_date", names)
+        self.assertIn("idx_sales_lines_date", names)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

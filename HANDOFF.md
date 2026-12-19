@@ -28,12 +28,14 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 
 - Working tree on `main`, docs current with a concise **Features** list in
   `README.md` and architecture/verification here.
-- Tests: `test_copos_sim.py` **38 tests pass** (all 38 under `xvfb-run`;
-  6 GUI/display subtests skip headless). Companion `copos-bridge` **29 tests
+- Tests: `test_copos_sim.py` **42 tests pass** (all 42 under `xvfb-run`;
+  6 GUI/display subtests skip headless). Companion `copos-bridge` **32 tests
   pass** (2 skips headless) and integration test **1 pass**.
 - **Code audit (2026-12-19):** reviewed dynamic SQL (allowlisted columns),
   XLSX import/export, sorting, read-only source guards and CLI/GUI paths; no
-  blocking defects found; tests re-run clean (38/38 with `xvfb-run`).
+  blocking defects found; tests re-run clean (42/42 with `xvfb-run`).
+
+- **Second audit fixes (2026-12-19):** template `old_code` renames and `save_item` renames now move `sales_lines` and merge `counts` quantities; `export_movement_text` uses one grouped pass plus `sales_lines(item_code, sale_date)` and date indexes; `sales_since`/`sales_summary` exclude voided sales; file counts reject/report negative quantities; xlsx updates allocate a fresh Item Int# on collision; `backup_database` refuses the live database path; promotions/imports keep counts consistent. New tests cover rename reference migration, voided-sale summaries, negative counts, backup guard and indexes.
 - **Web version (2026-12-19):** blue-screen simulator also runs in the
   `spoilage-tracker/web` Cloudflare Worker/D1 site at
   `https://spoiled-rotten.date/co-pos/sim/` (portal `/co-pos/`). Shared login
@@ -44,7 +46,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
   editor, store constants, counts, exports, TXT/ITMCAT/XLSX imports and source
   switching. Web limits: no TLOG/movement/location/sale-file import, no merge
   or backup download, single tax rate, no local SQLite. Web tests: `npm test`
-  52/52 in `spoilage-tracker/web` (includes `tests/copos.test.mjs` and a
+  54/54 in `spoilage-tracker/web` (includes `tests/copos.test.mjs` and a
   synthetic `.xlsx` fixture); desktop tests unchanged at 38. See
   `spoilage-tracker/web/README.md` → "CoPOS area".
 - CoPOS 4.1 `.xlsx` Item Database spreadsheet import is supported (`copos_xlsx.py`
@@ -224,7 +226,7 @@ test_copos_sim.py (unittest) ─────       │      ├ copos_codec.py (
 ## Verification status
 
 - `xvfb-run -a -s "-screen 0 1280x800x24" python3 -W error::ResourceWarning -m unittest
-  `test_copos_sim -v` → **38 tests pass** (all 38 under `xvfb-run`; 6
+  `test_copos_sim -v` → **42 tests pass** (all 42 under `xvfb-run`; 6
   display/GUI subtests skip headless):
   - codec/TLOG/detection, dirty seed, lookups, sales math/window/returns/
     errors, imports/exports/movement, CLI flow (existing)
@@ -253,7 +255,7 @@ test_copos_sim.py (unittest) ─────       │      ├ copos_codec.py (
     QOH, locations code; asc→desc arrows; search preserves sort; 3,505-row fake
     list asserts sorting before 3,000-row cap and count label)
     (new)
-- Bridge regression: `../copos-bridge` **29 tests pass**, integration test
+- Bridge regression: `../copos-bridge` **32 tests pass**, integration test
   `test_integration_copos_sim` **1 test passes** with this repo.
 - Screenshots under Xvfb inspected with vision: main menu, item database,
   register sale, item editor, app-mode items (read-only banner + Source DB
