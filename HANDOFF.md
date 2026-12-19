@@ -24,6 +24,21 @@ Two **data sources** share one UI/CLI surface:
 
 Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 
+## Current state (2026-12-19)
+
+- Working tree on `main`, docs current with a concise **Features** list in
+  `README.md` and architecture/verification here.
+- Tests: `test_copos_sim.py` **33 tests pass** (4 GUI/display skips headless;
+  use `xvfb-run` for GUI tests). Companion `copos-bridge` **29 tests pass** and
+  integration test **1 pass**.
+- App database mode reads both current barcode-inventory schema
+  (`vendor`/`srp`/`cost`/`shelf_stock`/`back_stock`) and legacy rows
+  (`manufacturer`/`lowest_price`/`highest_price`). Unit SRP uses positive
+  `srp` else the legacy price pair; Unit Cost uses local `cost` when present.
+- Production barcode-inventory schema migration `0008_product_fields.sql` is
+  applied; local real-catalog view reports 1,197 items / 1,200 products across
+  7 databases and 38 categories.
+
 ## Architecture
 
 ```
@@ -88,7 +103,8 @@ test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (
     zero sold windows); TLOG raises `SourceUnavailable` (no sales tables).
   - report methods: valuation/status actual from items; sales reports return an
     explanatory "APP DATABASE (READ-ONLY) — no sales transactions" text;
-    missing cost / on-sale explain the app schema lacks cost/sale columns.
+    missing cost / on-sale reports explain when rows lack local `cost` or
+    barcode-inventory has no sale columns (current-schema `cost` is read).
   - `reload()` re-reads disk (called on every switch to app mode, so external
     app changes are picked up).
 - **GUI authentic blue-screen clone** (`sim_app.py`):
@@ -149,11 +165,12 @@ test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (
 ## Verification status
 
 - `xvfb-run -a -s "-screen 0 1280x800x24" python3 -W error::ResourceWarning -m unittest
-  test_copos_sim -v` → **32 tests pass** (was 31; added keyboard test):
+  test_copos_sim -v` → **33 tests pass** (4 display/GUI skips headless):
   - codec/TLOG/detection, dirty seed, lookups, sales math/window/returns/
     errors, imports/exports/movement, CLI flow (existing)
   - AppCatalogSource mapping/dedupe/search/counts/reload/read-only guards/
-    exports/reports (new)
+    exports/reports (new), including current-schema `vendor`/`srp`/`cost`
+    fields with legacy fallback
   - EditingAndReportTests: item CRUD + `.PLU` + merge/delete guards/rename +
     replace text/category CRUD/merge/locations/periodic count; pricing helpers/
     reports/backup/void; 4,000-row linear import < 10 s (new)
@@ -163,8 +180,8 @@ test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (
     menu prompt paths/CRUD forms/merge/price editor/reports/constants/backup/
     calculator/register extras + **Esc back navigation & KP_Enter submission**
     (new)
-- Bridge regression: `../copos-bridge` 27 tests pass, integration test
-  `test_integration_copos_sim` 1 test passes with this repo.
+- Bridge regression: `../copos-bridge` **29 tests pass**, integration test
+  `test_integration_copos_sim` **1 test passes** with this repo.
 - Screenshots under Xvfb inspected with vision: main menu, item database,
   register sale, item editor, app-mode items (read-only banner + Source DB
   column visible), reports. Layout: no clipped/overlapping widgets; blue/white

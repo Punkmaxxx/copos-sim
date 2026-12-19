@@ -14,6 +14,17 @@ screen, white monospaced text, cyan active input fields, `[4.1]` /
 `>>> Title <<<` headers, a numeric command prompt and the light `You Can:`
 choice bar at the bottom.
 
+## Features
+
+- **Blue-screen CoPOS terminal clone** — main menu, register, item/category/location/inventory/pricing/reports/system/other screens with published CoPOS layout and commands.
+- **Two switchable sources** — read/write simulator SQLite database or a strictly read-only view over your `barcode-inventory` labeled aisle databases.
+- **Register + sales history** — scan/PLU/quantity ringing, returns/voids, cash/card tender, price check and sales reports.
+- **Full catalog operations** — item/category add/edit/delete/merge, `.PLU` auto-numbering, locations, replace-text, periodic counts and CoPOS-file import/export.
+- **Shared import/export formats** — ITEMS, ITMCAT, IPTMP pricing, sale files, inventory counts and TLOG for round-trip testing with `copos-bridge`.
+- **Current barcode-inventory fields in App mode** — Vendor, SRP, Cost, stock and sizes mapped into CoPOS item views; legacy rows still read via price fallback.
+- **Keyboard-friendly navigation** — Enter/keypad-Enter submits prompts and Esc walks back through the menu hierarchy.
+- **Fast bulk import** — linear item import (~5,000 rows ≈ 0.6 s), capped GUI tables and headless CLI companion.
+
 ## Two data sources (switchable)
 
 CoPOS's real terminal reads one database. This simulator has two sources and a
@@ -43,7 +54,7 @@ database / categories / inventory / reports screens ("conversely").
 | Pack Size | `size` |
 | Units of Sale / Random Weight | `LBS` + random-weight `Y` for Produce/Bulk/Meat/Seafood/Deli/Bakery/Floral-style categories, `EA` otherwise |
 | Department | `1` (the app database has no department column) |
-| Unit Cost / sale prices | blank (the app database has no cost or sale tables); sales reports explain there is no sales history |
+| Sale prices / sales history | blank — barcode-inventory has no sale tables; app-mode sales reports explain there is no sales history (rows without local cost also show Unit Cost blank) |
 
 ## What's modeled (clean-room clone scope)
 
@@ -206,7 +217,7 @@ database mode (--source copos); App database mode is read-only.` A missing
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_sim -v                    # 32 tests (GUI skipped headless)
+python3 -m unittest test_copos_sim -v                    # 33 tests (GUI skipped headless)
 xvfb-run -a -s "-screen 0 1280x800x24" python3 -W error::ResourceWarning -m unittest test_copos_sim -v
 ```
 
@@ -229,7 +240,7 @@ plus the original register/screens flow.
 | `copos_sources.py` | `AppCatalogSource` (read-only CoPOS-style view over barcode-inventory SQLite databases), `SourceUnavailable`, `default_app_db_dir`, app exports/reports |
 | `copos_sim_cli.py` | Headless CLI with `--source copos|app`, `--app-db`, `sources`, `report`, `count`, `--limit` |
 | `sim_app.py` | Blue-screen COPOS-style Tkinter clone GUI: SOURCE bar, prompt menus, authentic palette, register/items/categories/locations/inventory/pricing/reports/system/other screens |
-| `test_copos_sim.py` | 32 offline tests incl. app-source, dual-source GUI, CRUD/reports, large import, Esc/numpad-Enter |
+| `test_copos_sim.py` | 33 offline tests incl. app-source, dual-source GUI, CRUD/reports, large import, Esc/numpad-Enter, current barcode-schema fields |
 | `copos-sim.db` | Runtime CoPOS DB (git-ignored) |
 
 ## Known simplifications / limits
@@ -238,8 +249,10 @@ plus the original register/screens flow.
   special orders, CoSAT, timekeeping, labels, security, vendor catalogs and
   the original runtime are not modeled (see scope list above).
 - App database mode is a **derived view**: category codes, brand codes,
-  department 1 and random-weight flags are approximations; costs/sale prices
-  and sales history do not exist in barcode-inventory's tables.
+  department 1 and random-weight flags are approximations; sale prices and
+  sales history do not exist in barcode-inventory's tables, and Unit Cost is
+  blank when a local row lacks `cost` (current-schema `cost` is read when
+  present; legacy rows fall back to the old price pair).
 - App database mode is **strictly read-only**; switching back to CoPOS database
   mode is required for sales/imports/edits.
 - Original CoPOS floating/fixed margin semantics are simplified to explicit
