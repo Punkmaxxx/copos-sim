@@ -236,7 +236,7 @@ database mode (--source copos); App database mode is read-only.` A missing
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_sim -v                    # 38 tests (GUI skipped headless)
+python3 -m unittest test_copos_sim -v                    # 38 tests (all pass under xvfb-run; GUI subtests skip headless)
 xvfb-run -a -s "-screen 0 1280x800x24" python3 -W error::ResourceWarning -m unittest test_copos_sim -v
 ```
 

@@ -28,9 +28,12 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 
 - Working tree on `main`, docs current with a concise **Features** list in
   `README.md` and architecture/verification here.
-- Tests: `test_copos_sim.py` **38 tests pass** (4 GUI/display skips headless;
-  use `xvfb-run` for GUI tests). Companion `copos-bridge` **29 tests pass** and
-  integration test **1 pass**.
+- Tests: `test_copos_sim.py` **38 tests pass** (all 38 under `xvfb-run`;
+  6 GUI/display subtests skip headless). Companion `copos-bridge` **29 tests
+  pass** (2 skips headless) and integration test **1 pass**.
+- **Code audit (2026-12-19):** reviewed dynamic SQL (allowlisted columns),
+  XLSX import/export, sorting, read-only source guards and CLI/GUI paths; no
+  blocking defects found; tests re-run clean (38/38 with `xvfb-run`).
 - CoPOS 4.1 `.xlsx` Item Database spreadsheet import is supported (`copos_xlsx.py`
   + `CoPOSSim.import_items_xlsx`, auto-detected by `import_file`, CLI `import`
   and GUI 10.6.1). The local default `copos-sim.db` was rebuilt from
@@ -208,7 +211,8 @@ test_copos_sim.py (unittest) ─────       │      ├ copos_codec.py (
 ## Verification status
 
 - `xvfb-run -a -s "-screen 0 1280x800x24" python3 -W error::ResourceWarning -m unittest
-  test_copos_sim -v` → **38 tests pass** (4 display/GUI skips headless):
+  `test_copos_sim -v` → **38 tests pass** (all 38 under `xvfb-run`; 6
+  display/GUI subtests skip headless):
   - codec/TLOG/detection, dirty seed, lookups, sales math/window/returns/
     errors, imports/exports/movement, CLI flow (existing)
   - **XlsxImportTests**: synthetic CoPOS-style workbook writer (77 real headers
