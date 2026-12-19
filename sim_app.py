@@ -964,7 +964,7 @@ class SimApp(tk.Tk):
         self._set_header("4.1", "Item Database (with Query)")
         if self.is_readonly():
             self._note("APP DATABASE (READ-ONLY) — showing barcode-inventory products as CoPOS items "
-                       "(derived category codes, price = lowest_price else highest_price). Editing is disabled.",
+                       "(derived category codes, SRP = srp else legacy price). Editing is disabled.",
                        fg=WARN)
         top = tk.Frame(self.content, bg=BG)
         top.pack(fill="x", pady=(0, 4))

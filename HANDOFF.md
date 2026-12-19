@@ -78,9 +78,11 @@ test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (
     ≤8 codes; descriptions title-cased ≤30; Produce/Bulk/Meat/Seafood/Deli/
     Bakery/Floral get random_weight Y + LBS.
   - brand: `brand_display` raw, `brand_code` ≤6 alnum uppercase; unit_srp =
-    first positive of lowest_price then highest_price; department "1";
-    unit_cost None; qty from quantity_on_hand; active Y; food/EBT/discountable
-    Y, taxable N; created_at ISO date; item_int sequential from 1001.
+    positive `srp` else first positive of lowest_price then highest_price;
+    unit_cost = `cost` when present (both schemas read; vendor falls back to
+    manufacturer); department "1"; qty from quantity_on_hand; active Y;
+    food/EBT/discountable Y, taxable N; created_at ISO date; item_int
+    sequential from 1001.
   - exports: items template (preamble+74 header), categories, pricing (rows
     with price; cost blank), counts, movement (header-only with blank costs and
     zero sold windows); TLOG raises `SourceUnavailable` (no sales tables).

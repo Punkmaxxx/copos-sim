@@ -646,6 +646,36 @@ class AppSourceTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_app_source_reads_current_barcode_fields(self):
+        from copos_sources import AppCatalogSource
+        tmp = tempfile.mkdtemp(prefix="copos-appsrc-new-")
+        try:
+            dbs = os.path.join(tmp, "databases")
+            os.makedirs(dbs)
+            conn = sqlite3.connect(os.path.join(dbs, "chips.db"))
+            conn.execute("""CREATE TABLE products (
+                upc TEXT PRIMARY KEY, title TEXT DEFAULT '', brand TEXT DEFAULT '',
+                vendor TEXT DEFAULT '', category TEXT DEFAULT '', size TEXT DEFAULT '',
+                srp REAL, cost REAL, shelf_stock INTEGER DEFAULT 0,
+                back_stock INTEGER DEFAULT 0, quantity_on_hand INTEGER DEFAULT 0,
+                lookup_status TEXT DEFAULT 'found')""")
+            conn.execute(
+                "INSERT INTO products (upc,title,brand,vendor,category,size,srp,cost,"
+                "shelf_stock,back_stock,quantity_on_hand) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                ("012000161155", "Test Chips", "Acme", "Vendor Co", "Chips",
+                 "8 oz", 4.99, 2.25, 3, 2, 5))
+            conn.commit()
+            conn.close()
+            src = AppCatalogSource(dbs)
+            src.reload()
+            it = src.get_item("012000161155")
+            self.assertEqual(it["unit_srp"], 4.99)
+            self.assertEqual(it["unit_cost"], 2.25)
+            self.assertEqual(it["qty_on_hand"], 5.0)
+            self.assertEqual(it["description"], "Test Chips")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_app_source_loads_dedupes_and_maps_fields(self):
         from copos_sources import AppCatalogSource, SourceUnavailable
         app = AppCatalogSource(self.dbs)

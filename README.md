@@ -37,7 +37,8 @@ database / categories / inventory / reports screens ("conversely").
 | Description | `title` → `description` → `brand` → `upc` |
 | Category Code | deterministic unique ≤8-char code derived from the local `category` name (e.g. `BULKFOOD`, `CHIPSSNA`); descriptions ≤30 chars |
 | Brand | `brand_display` = raw brand; `brand_code` = derived ≤6-char code for exports |
-| Unit SRP | first positive of `lowest_price` then `highest_price` (blank if neither) |
+| Unit SRP | positive `srp` (new schema), else first positive of `lowest_price` then `highest_price` (blank if neither) |
+| Unit Cost | `cost` when present (new schema), else blank |
 | Qty On Hand | `quantity_on_hand` |
 | Pack Size | `size` |
 | Units of Sale / Random Weight | `LBS` + random-weight `Y` for Produce/Bulk/Meat/Seafood/Deli/Bakery/Floral-style categories, `EA` otherwise |

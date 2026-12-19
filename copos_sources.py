@@ -15,12 +15,12 @@ App catalog mapping (documented approximation, no app data is modified):
   description   <- title / description / brand / upc
   category_code <- derived unique <=8 char code per distinct local category
   brand_code    <- derived <=6 char code; brand_display <- raw brand text
-  unit_srp      <- first positive of lowest_price, else highest_price
+  unit_srp      <- positive product.srp (fallback lowest_price, then highest_price)
+  unit_cost     <- product.cost when present
   qty_on_hand   <- quantity_on_hand
   pack_size     <- size
   item_units    <- LBS for random-weight-style categories (Produce/Bulk/Deli/…)
   department    <- "1" (the app database has no department column)
-  unit_cost     <- blank (the app database has no cost column)
 """
 
 from __future__ import annotations
@@ -222,11 +222,10 @@ class AppCatalogSource:
                     wanted = ("upc", "title", "brand", "manufacturer", "description", "category",
                               "size", "lowest_price", "highest_price", "quantity_on_hand",
                               "lookup_status", "created_at", "updated_at")
-                    sel = ", ".join(c for c in wanted if c in cols)
                     if "upc" not in cols:
                         self.databases.append({"label": label, "file": path, "error": "no upc column", "count": 0})
                         continue
-                    cur = conn.execute(f"SELECT {sel} FROM products")
+                    cur = conn.execute("SELECT * FROM products")
                     count = 0
                     for row in cur.fetchall():
                         d = {k: _clean_text(row[k]) if isinstance(row[k], (str, type(None))) else row[k]
@@ -235,6 +234,9 @@ class AppCatalogSource:
                         if not upc:
                             continue
                         d["upc"] = upc
+                        vendor = _clean_text(d.get("vendor") or d.get("manufacturer") or "")
+                        d["manufacturer"] = vendor
+                        d["vendor"] = vendor
                         d["source_db"] = label
                         d["source_slug"] = slug
                         raw_rows.append(d)
@@ -284,12 +286,21 @@ class AppCatalogSource:
             groups[key].append(r)
 
         def price_of(r: dict):
+            srp = _to_float(r.get("srp"))
+            if srp is not None and srp > 0:
+                return round(srp, 2)
             lp = _to_float(r.get("lowest_price"))
             hp = _to_float(r.get("highest_price"))
             if lp is not None and lp > 0:
                 return round(lp, 2)
             if hp is not None and hp > 0:
                 return round(hp, 2)
+            return None
+
+        def cost_of(r: dict):
+            cost = _to_float(r.get("cost"))
+            if cost is not None and cost >= 0:
+                return round(cost, 2)
             return None
 
         chosen: list[tuple[dict, int]] = []
@@ -331,7 +342,7 @@ class AppCatalogSource:
                 "brand_display": brand_raw,
                 "vendor_code": "",
                 "vendor_sku": "",
-                "unit_cost": None,
+                "unit_cost": cost_of(r),
                 "margin": None,
                 "unit_srp": price,
                 "case_cost": None,
