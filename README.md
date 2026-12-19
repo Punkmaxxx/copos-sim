@@ -64,7 +64,11 @@ The **SOURCE bar** (CoPOS database / App database) is the integration layer
 we're adding for testing; everything else follows the CoPOS screen language.
 Menu screens accept typed option numbers at the `Select the desired Option By
 Number:` prompt (e.g. `4.1`, `6.1.2`, `10.6.1`) and menu lines are also
-clickable.
+clickable. **Enter or numeric-keypad Enter (`KP_Enter`)** submits prompts and
+entry fields (menu command, register scan/qty, item search, counts, item code
+lookup, calculator); **Esc** walks back to the parent menu (items → Database →
+Main Menu, register → Main Menu, editors → their list, etc.; on the main menu
+Esc only shows a hint).
 
 ### Not modeled (clean-room scope boundaries)
 
@@ -201,7 +205,7 @@ database mode (--source copos); App database mode is read-only.` A missing
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_sim -v                    # 31 tests (GUI skipped headless)
+python3 -m unittest test_copos_sim -v                    # 32 tests (GUI skipped headless)
 xvfb-run -a -s "-screen 0 1280x800x24" python3 -W error::ResourceWarning -m unittest test_copos_sim -v
 ```
 
@@ -211,7 +215,8 @@ dedupe/exports/read-only guards**, **CLI app source mode + sources + errors**,
 **item/category CRUD + merge/delete/rename/` .PLU` + replace text + locations +
 periodic counts**, **pricing math/reports/backup/void**, **4,000-row linear
 import**, and **Tk GUI dual-source switching, read-only enforcement, command-
-prompt menus, CRUD forms, price editor, reports, constants, calculator, returns**
+prompt menus, CRUD forms, price editor, reports, constants, calculator, returns,
+Esc menu-back hierarchy and numpad-Enter submission**
 plus the original register/screens flow.
 
 ## Project structure
@@ -223,7 +228,7 @@ plus the original register/screens flow.
 | `copos_sources.py` | `AppCatalogSource` (read-only CoPOS-style view over barcode-inventory SQLite databases), `SourceUnavailable`, `default_app_db_dir`, app exports/reports |
 | `copos_sim_cli.py` | Headless CLI with `--source copos|app`, `--app-db`, `sources`, `report`, `count`, `--limit` |
 | `sim_app.py` | Blue-screen COPOS-style Tkinter clone GUI: SOURCE bar, prompt menus, authentic palette, register/items/categories/locations/inventory/pricing/reports/system/other screens |
-| `test_copos_sim.py` | 31 offline tests incl. app-source, dual-source GUI, CRUD/reports, large import |
+| `test_copos_sim.py` | 32 offline tests incl. app-source, dual-source GUI, CRUD/reports, large import, Esc/numpad-Enter |
 | `copos-sim.db` | Runtime CoPOS DB (git-ignored) |
 
 ## Known simplifications / limits

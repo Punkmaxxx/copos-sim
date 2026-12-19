@@ -126,6 +126,18 @@ test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (
     replace_text/help), catches FileNotFoundError/OSError/ValueError leaving
     mode unchanged and showing `APP DATABASE UNAVAILABLE`; status overrides to
     READ-ONLY message in app mode.
+  - `_render_options` binds both `<Return>` and `<KP_Enter>` (numeric-keypad
+    Enter, X11 keysym `KP_Enter`) to submit; the same helper `_bind_enter()` is
+    used on register code/qty entries, items search, count code/qty entry,
+    price item-code lookup and calculator fields.
+  - **Esc = back**: `self.bind_all("<Escape>", self._on_escape)` → `go_back()`
+    uses `_parent_action()` mapping screen → parent: submenus/register/reports/
+    help → main; items/categories/item & category editors → their parents;
+    locations/inventory/replace_text → inventory menu; pricing/price_editor →
+    pricing menu; import/export/calculator → other menu; constants → system
+    menu; scope pages return to `self._scope_back` (set by `show_scope`, reset
+    by `show_help`). On main menu Esc only sets a status hint. The handler
+    returns `"break"`.
   - read-only guards: `_writable(action)` used by all mutating methods; app
     mode also disables buttons in choice bars (state disabled) and shows
     yellow warnings; `is_readonly()` exposes state. `price_check`, exports
@@ -135,7 +147,7 @@ test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (
 ## Verification status
 
 - `xvfb-run -a -s "-screen 0 1280x800x24" python3 -W error::ResourceWarning -m unittest
-  test_copos_sim -v` → **31 tests pass** (was 22):
+  test_copos_sim -v` → **32 tests pass** (was 31; added keyboard test):
   - codec/TLOG/detection, dirty seed, lookups, sales math/window/returns/
     errors, imports/exports/movement, CLI flow (existing)
   - AppCatalogSource mapping/dedupe/search/counts/reload/read-only guards/
@@ -147,7 +159,8 @@ test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (
     refusal/missing dir/sources/report (new)
   - GUI old register/screens flow + new dual-source switch/read-only test +
     menu prompt paths/CRUD forms/merge/price editor/reports/constants/backup/
-    calculator/register extras (new)
+    calculator/register extras + **Esc back navigation & KP_Enter submission**
+    (new)
 - Bridge regression: `../copos-bridge` 27 tests pass, integration test
   `test_integration_copos_sim` 1 test passes with this repo.
 - Screenshots under Xvfb inspected with vision: main menu, item database,
@@ -161,6 +174,12 @@ test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (
 
 ## Pitfalls / lessons
 
+- **Keyboard**: `_bind_enter(widget, callback)` must bind BOTH `<Return>` and
+  `<KP_Enter>`; a plain `<Return>` binding ignores numeric-keypad Enter on X11.
+  Esc is a global `bind_all("<Escape>")` handler (`_on_escape` → `go_back`)
+  and returns `"break"`; when adding a new screen, add its parent to
+  `_parent_action()` (and set `_scope_back` if using `show_scope`). Do not bind
+  Esc on individual entries or it may stop working when focus changes.
 - **`_set_bar` already wraps labels in `[ ]`** — pass `"Add"` not `"[Add]"` or
   you get `[[Add]]`.
 - **`_entry` keyword collision**: helper must `kw.pop("font", ...)` or callers

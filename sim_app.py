@@ -151,11 +151,13 @@ class SimApp(tk.Tk):
         self._price_code: str | None = None
         self._menu_dispatch: dict = {}
         self._current_report = ""
+        self._scope_back = None
         self._build_shell()
         self.show_main_menu()
         if source == "app":
             self.switch_source("app")
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind_all("<Escape>", self._on_escape)
 
     # ------------------------------------------------------------------ theme/widgets
     def _style_ttk(self):
@@ -187,6 +189,12 @@ class SimApp(tk.Tk):
                        highlightbackground=FG, highlightcolor=FG, font=font,
                        width=width, **kw)
         return ent
+
+    def _bind_enter(self, widget, callback):
+        """Bind main Enter and numeric-keypad Enter (X11 keysym KP_Enter)."""
+        widget.bind("<Return>", callback)
+        widget.bind("<KP_Enter>", callback)
+        return widget
 
     def _button(self, parent, text, cmd, selected=False, state="normal", anchor="center", size=10):
         b = tk.Button(parent, text=text, command=cmd,
@@ -422,7 +430,7 @@ class SimApp(tk.Tk):
             self.menu_command_var = tk.StringVar()
             ent = self._entry(prow, self.menu_command_var, width=24)
             ent.pack(side="left", padx=8)
-            ent.bind("<Return>", lambda _e: self._submit_menu_option())
+            self._bind_enter(ent, lambda _e: self._submit_menu_option())
             self.menu_entry = ent
             ent.focus_set()
         self.set_status(status)
@@ -452,6 +460,53 @@ class SimApp(tk.Tk):
             return True
         self.set_status(f"*** Invalid option: {cmd} — try 4.1, 4.2, 6.1.2, 8.1, 10.6.1 ***")
         return False
+
+    # ------------------------------------------------------------------ back navigation (Esc)
+    def _parent_action(self):
+        screen = self.screen
+        if screen == "help":
+            return self._scope_back or self.show_main_menu
+        mapping = {
+            "main_menu": None,
+            "database_menu": self.show_main_menu,
+            "inventory_menu": self.show_main_menu,
+            "pricing_menu": self.show_main_menu,
+            "system_menu": self.show_main_menu,
+            "other_menu": self.show_main_menu,
+            "register": self.show_main_menu,
+            "items": self.show_database_menu,
+            "item_editor": self.show_items,
+            "merge_items": self.show_items,
+            "categories": self.show_database_menu,
+            "category_editor": self.show_categories,
+            "merge_categories": self.show_categories,
+            "locations": self.show_inventory_menu,
+            "inventory": self.show_inventory_menu,
+            "pricing": self.show_pricing_menu,
+            "price_editor": self.show_pricing_menu,
+            "replace_text": self.show_inventory_menu,
+            "import": self.show_other_menu,
+            "export": self.show_other_menu,
+            "reports": self.show_main_menu,
+            "constants": self.show_system_menu,
+            "calculator": self.show_other_menu,
+        }
+        return mapping.get(screen)
+
+    def go_back(self) -> bool:
+        """Esc / back: return to the parent menu for the current screen."""
+        if self.screen == "main_menu":
+            self.set_status("At Main Menu — type an option or click a menu line (Esc does nothing here).")
+            return False
+        action = self._parent_action()
+        if action is None:
+            return False
+        action()
+        return True
+
+    def _on_escape(self, _event=None):
+        self.go_back()
+        return "break"
 
     def show_main_menu(self):
         self.screen = "main_menu"
@@ -607,6 +662,7 @@ class SimApp(tk.Tk):
 
     def show_scope(self, title: str, text: str, back=None):
         self.screen = "help"
+        self._scope_back = back or self.show_main_menu
         self._clear()
         head = title.split(")")[0].strip()
         self._set_header(head, title.split(")", 1)[-1].strip() if ")" in title else title)
@@ -651,11 +707,11 @@ class SimApp(tk.Tk):
                  font=(self.mono, 11)).pack(side="left")
         self.code_entry = self._entry(scan, self.code_var, width=26)
         self.code_entry.pack(side="left", padx=(4, 12))
-        self.code_entry.bind("<Return>", lambda _e: self.ring_item())
+        self._bind_enter(self.code_entry, lambda _e: self.ring_item())
         tk.Label(scan, text="Qty:", bg=BG, fg=FG, font=(self.mono, 11)).pack(side="left")
         self.qty_entry = self._entry(scan, self.qty_var, width=8)
         self.qty_entry.pack(side="left", padx=(4, 12))
-        self.qty_entry.bind("<Return>", lambda _e: self.ring_item())
+        self._bind_enter(self.qty_entry, lambda _e: self.ring_item())
 
         totals = tk.Frame(self.content, bg=BG)
         totals.pack(fill="x", pady=(2, 2))
@@ -916,7 +972,7 @@ class SimApp(tk.Tk):
         self.search_var = tk.StringVar()
         entry = self._entry(top, self.search_var, width=34)
         entry.pack(side="left", padx=6)
-        entry.bind("<Return>", lambda _e: self.refresh_items())
+        self._bind_enter(entry, lambda _e: self.refresh_items())
         self._button(top, "[Search (F6)]", self.refresh_items, size=9).pack(side="left", padx=3)
         self.items_count_label = tk.Label(top, text="", bg=BG, fg=FG_DIM, font=(self.mono, 10))
         self.items_count_label.pack(side="right")
@@ -1451,13 +1507,13 @@ class SimApp(tk.Tk):
         tk.Label(entry_row, text="1) Item Code:", bg=BG, fg=FG, font=(self.mono, 10)).pack(side="left")
         self.count_code_entry = self._entry(entry_row, self.count_code_var, width=18)
         self.count_code_entry.pack(side="left", padx=(3, 10))
-        self.count_code_entry.bind("<Return>", lambda _e: self.save_count_entry())
+        self._bind_enter(self.count_code_entry, lambda _e: self.save_count_entry())
         tk.Label(entry_row, text="Month:", bg=BG, fg=FG, font=(self.mono, 10)).pack(side="left")
         self._entry(entry_row, self.count_month_var, width=8).pack(side="left", padx=(3, 10))
         tk.Label(entry_row, text="2) Qty Counted:", bg=BG, fg=FG, font=(self.mono, 10)).pack(side="left")
         self.count_qty_entry = self._entry(entry_row, self.count_qty_var, width=10)
         self.count_qty_entry.pack(side="left", padx=(3, 10))
-        self.count_qty_entry.bind("<Return>", lambda _e: self.save_count_entry())
+        self._bind_enter(self.count_qty_entry, lambda _e: self.save_count_entry())
         self._button(entry_row, "[Save Count]", self.save_count_entry, size=9,
                      state="disabled" if self.is_readonly() else "normal").pack(side="left")
         self.count_info_label = tk.Label(entry_row, text="", bg=BG, fg=WARN, font=(self.mono, 10))
@@ -1580,7 +1636,7 @@ class SimApp(tk.Tk):
         tk.Label(top, text="Item Code:", bg=BG, fg=FG, font=(self.mono, 11)).pack(side="left")
         ent = self._entry(top, self.price_code_var, width=20)
         ent.pack(side="left", padx=4)
-        ent.bind("<Return>", lambda _e: self.load_price_item())
+        self._bind_enter(ent, lambda _e: self.load_price_item())
         self._button(top, "[Load]", self.load_price_item, size=9).pack(side="left", padx=4)
         tk.Label(top, textvariable=self.price_desc_var, bg=BG, fg=WARN, font=(self.mono, 11)).pack(
             side="left", padx=10)
@@ -2129,7 +2185,7 @@ class SimApp(tk.Tk):
                 row=i, column=0, sticky="w", pady=3)
             self._entry(form, var, width=14).grid(row=i, column=1, sticky="w", padx=6, pady=3)
             ent = form.grid_slaves(row=i, column=1)[0]
-            ent.bind("<Return>", lambda _e: self.calculate_margin())
+            self._bind_enter(ent, lambda _e: self.calculate_margin())
         tk.Label(self.content, textvariable=self.calc_result_var, bg=BG, fg=WARN,
                  font=(self.mono, 12, "bold"), anchor="w", justify="left").pack(fill="x", pady=6)
         self._note("CoPOS prices by MARGIN: SRP = cost / (1 - margin). Markup = (price - cost) / cost. "
@@ -2166,6 +2222,7 @@ class SimApp(tk.Tk):
     # ------------------------------------------------------------------ 11 help
     def show_help(self):
         self.screen = "help"
+        self._scope_back = None
         self._clear()
         self._set_header("11", "Help and Resources")
         text = (

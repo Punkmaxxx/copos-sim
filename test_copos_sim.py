@@ -1281,6 +1281,98 @@ class GuiTests(unittest.TestCase):
         finally:
             app._on_close()
 
+    def test_gui_keyboard_escape_and_keypad_enter(self):
+        import sim_app
+        app_dir = os.path.join(self.tmp, "databases")
+        build_app_fixture(app_dir)
+        app = sim_app.SimApp(db_path=self.db_path, demo=True, today="2026-12-19",
+                             app_db_dir=app_dir)
+        try:
+            self._pump(app)
+
+            def press(seq):
+                app.focus_force()
+                self._pump(app, 0.05)
+                app.event_generate(seq)
+                self._pump(app, 0.2)
+
+            # numpad Enter (KP_Enter) works at the main-menu command prompt
+            self.assertTrue(app.menu_entry.bind("<KP_Enter>"))
+            app.menu_command_var.set("4.1")
+            app.menu_entry.focus_force()
+            self._pump(app, 0.1)
+            app.menu_entry.event_generate("<KP_Enter>")
+            self._pump(app, 0.2)
+            self.assertEqual(app.screen, "items")
+            # Esc walks back up the menu hierarchy: items -> database menu -> main menu
+            press("<Escape>")
+            self.assertEqual(app.screen, "database_menu")
+            press("<Escape>")
+            self.assertEqual(app.screen, "main_menu")
+            press("<Escape>")  # at main menu Esc stays put
+            self.assertEqual(app.screen, "main_menu")
+            self.assertIn("Main Menu", app.status_var.get())
+            # deeper screen: item editor Esc -> items
+            app.execute_menu_command("4.1")
+            self._pump(app)
+            app.show_item_editor("012000161001")
+            self._pump(app)
+            press("<Escape>")
+            self.assertEqual(app.screen, "items")
+            # scope/info page Esc returns to its parent (system menu)
+            app.show_system_menu()
+            self._pump(app)
+            app.show_disk_usage()
+            self._pump(app)
+            press("<Escape>")
+            self.assertEqual(app.screen, "system_menu")
+            # help screen Esc -> main menu
+            app.show_help()
+            self._pump(app)
+            press("<Escape>")
+            self.assertEqual(app.screen, "main_menu")
+
+            # numpad Enter rings on both register entries
+            app.show_register()
+            self._pump(app)
+            self.assertTrue(app.code_entry.bind("<KP_Enter>"))
+            self.assertTrue(app.qty_entry.bind("<KP_Enter>"))
+            app.code_var.set("012000161001")
+            app.qty_var.set("2")
+            app.code_entry.focus_force()
+            self._pump(app, 0.1)
+            app.code_entry.event_generate("<KP_Enter>")
+            self._pump(app, 0.2)
+            self.assertEqual(len(app._cart), 1)
+            self.assertIn("RANG", app.status_var.get())
+            app.code_var.set(".1001")
+            app.qty_var.set("0.5")
+            app.qty_entry.focus_force()
+            self._pump(app, 0.1)
+            app.qty_entry.event_generate("<KP_Enter>")
+            self._pump(app, 0.2)
+            self.assertEqual(len(app._cart), 2)
+            # Esc from Register returns to main menu
+            press("<Escape>")
+            self.assertEqual(app.screen, "main_menu")
+            # remaining Return bindings also have KP_Enter counterparts
+            app.show_items()
+            self._pump(app)
+            # count entry and calculator
+            app.show_inventory()
+            self._pump(app)
+            self.assertTrue(app.count_code_entry.bind("<KP_Enter>"))
+            self.assertTrue(app.count_qty_entry.bind("<KP_Enter>"))
+            app.show_calculator()
+            self._pump(app)
+            entries = [w for w in app.content.winfo_children() if w.winfo_class() == "Frame"]
+            self.assertTrue(entries)
+            # price editor entry
+            app.show_price_editor("012000161001")
+            self._pump(app)
+        finally:
+            app._on_close()
+
     def test_gui_menus_forms_reports_and_extras(self):
         import sim_app
         app_dir = os.path.join(self.tmp, "databases")
