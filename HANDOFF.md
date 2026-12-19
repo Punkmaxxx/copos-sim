@@ -34,6 +34,19 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 - **Code audit (2026-12-19):** reviewed dynamic SQL (allowlisted columns),
   XLSX import/export, sorting, read-only source guards and CLI/GUI paths; no
   blocking defects found; tests re-run clean (38/38 with `xvfb-run`).
+- **Web version (2026-12-19):** blue-screen simulator also runs in the
+  `spoilage-tracker/web` Cloudflare Worker/D1 site at
+  `https://spoiled-rotten.date/co-pos/sim/` (portal `/co-pos/`). Shared login
+  cookie/roles; cloud `copos_*` D1 tables (`0010_copos.sql`, no seeded data) or
+  read-only derived App view over the cloud inventory catalog. Browser-verified
+  end-to-end on disposable D1: login, menus/prompt/Esc, items sort/search/CRUD,
+  categories/locations, register sale with sale price + tax, reports, pricing
+  editor, store constants, counts, exports, TXT/ITMCAT/XLSX imports and source
+  switching. Web limits: no TLOG/movement/location/sale-file import, no merge
+  or backup download, single tax rate, no local SQLite. Web tests: `npm test`
+  49/49 in `spoilage-tracker/web` (includes `tests/copos.test.mjs` and a
+  synthetic `.xlsx` fixture); desktop tests unchanged at 38. See
+  `spoilage-tracker/web/README.md` → "CoPOS area".
 - CoPOS 4.1 `.xlsx` Item Database spreadsheet import is supported (`copos_xlsx.py`
   + `CoPOSSim.import_items_xlsx`, auto-detected by `import_file`, CLI `import`
   and GUI 10.6.1). The local default `copos-sim.db` was rebuilt from

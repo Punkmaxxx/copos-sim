@@ -14,6 +14,34 @@ screen, white monospaced text, cyan active input fields, `[4.1]` /
 `>>> Title <<<` headers, a numeric command prompt and the light `You Can:`
 choice bar at the bottom.
 
+## Web version
+
+The same clean-room simulator is also available as a web app in the
+`spoilage-tracker` repo's Worker/D1 site at **https://spoiled-rotten.date/co-pos/sim/**
+(portal at `/co-pos/`, linked from the home page and the Spoilage/Inventory nav
+bars):
+
+- **Blue-screen browser UI** — main menu, prompt (`Job =>:` / `Option =>:`),
+  choice bar and screens 1 Register, 3 Reports, 4.1 Items, 4.2 Categories,
+  4.6 Locations, 6.1.2 Counts, 8.1 Price & Sale editor, 8.2 Margin calculator,
+  9.1 Store constants, 9.8 Status/valuation, 10.6 Import/Export, 11 Help; Esc
+  goes back/closes dialogs.
+- **Shared cloud store + switchable read-only App view** — own cloud D1
+  `copos_*` tables (migration `0010_copos.sql`, no store data seeded) or a
+  live read-only derived view over the same cloud Barcode Inventory catalog as
+  `/inventory/`.
+- **Parity highlights** — server-side item search/sort/paging with clickable
+  heading sort ▲/▼, item/category/location editors, register sale/return with
+  sale windows + tax + member discount, reports, counts, price editor, store
+  constants, CoPOS file exports, TXT/ITMCAT/IPTMP/XLSX imports (browser XLSX
+  reader, chunked uploads) and a shared login cookie with the other site apps.
+- **Web limits** — no TLOG/sale-file/movement/location import, merge screen or
+  backup download; one tax rate for all taxable classes; cloud D1 replaces the
+  local `copos-sim.db`. The desktop app in this repo remains the full local
+  SQLite/Tk path (and the XLSX reader is mirrored in
+  `spoilage-tracker/web/public/co-pos/lib/xlsx.js`). Web implementation and
+  API docs live in `spoilage-tracker/web/README.md` → "CoPOS area".
+
 ## Features
 
 - **Blue-screen CoPOS terminal clone** — main menu, register, item/category/location/inventory/pricing/reports/system/other screens with published CoPOS layout and commands.
