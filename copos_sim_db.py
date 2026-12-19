@@ -371,15 +371,19 @@ class CoPOSSim:
                     return row
         return None
 
-    def list_items(self, search: str = "") -> list[sqlite3.Row]:
+    def list_items(self, search: str = "", limit: int | None = None) -> list[sqlite3.Row]:
         s = (search or "").strip().lower()
         rows = self.conn.execute("SELECT * FROM items ORDER BY code").fetchall()
         if not s:
-            return rows
-        def hay(r):
-            return " ".join(str(r[k] or "") for k in
-                            ("code", "description", "brand_code", "category_code", "vendor_sku")).lower()
-        return [r for r in rows if s in hay(r)]
+            result = rows
+        else:
+            def hay(r):
+                return " ".join(str(r[k] or "") for k in
+                                ("code", "description", "brand_code", "category_code", "vendor_sku")).lower()
+            result = [r for r in rows if s in hay(r)]
+        if limit is not None:
+            return result[:int(limit)]
+        return result
 
     def list_categories(self) -> list[sqlite3.Row]:
         return self.conn.execute("SELECT * FROM categories ORDER BY code").fetchall()
@@ -463,6 +467,7 @@ class CoPOSSim:
         errors: list[str] = []
         ts = now_iso()
         today = today_iso()
+        next_int = self._next_item_int()
         for idx, raw in enumerate(rows, 1):
             code = (raw.get("code") or "").strip()
             if not code:
@@ -513,7 +518,8 @@ class CoPOSSim:
                 for k in ITEM_DB_KEYS:
                     if k not in vals:
                         vals[k] = None if k in NUMERIC_ITEM_FIELDS else ""
-                vals["item_int"] = self._next_item_int()
+                vals["item_int"] = next_int
+                next_int += 1
                 vals["date_added"] = vals.get("date_added") or today
                 cols = ["code"] + list(ITEM_DB_KEYS) + ["created_at", "updated_at"]
                 data = [code] + [vals.get(k) for k in ITEM_DB_KEYS] + [ts, ts]
@@ -1275,3 +1281,550 @@ class CoPOSSim:
             row = self.conn.execute(
                 "SELECT COUNT(*) AS n, COALESCE(SUM(qty), 0) AS units FROM counts").fetchone()
         return {"rows": row["n"], "units": row["units"]}
+
+    # ------------------------------------------------------------------ records (4.1 item CRUD)
+    def next_plu(self) -> str:
+        """Next available 4-digit PLU (CoPOS '.PLU' helper, starts at 1001)."""
+        used: set[int] = set()
+        for r in self.conn.execute("SELECT code FROM items").fetchall():
+            c = str(r["code"] or "").strip()
+            m = re.match(r"^\.?(\d{4})$", c)
+            if m and not c.startswith("0"):
+                used.add(int(m.group(1)))
+        n = 1001
+        while n in used or self.get_item(str(n)) is not None or self.get_item(f".{n}") is not None:
+            n += 1
+        return str(n)
+
+    def save_item(self, data: dict, original_code: str | None = None) -> dict:
+        """Add or edit one item from the 4.1.1 item screen.
+
+        Unlike template imports (where blank cells leave existing values alone),
+        an explicit form edit writes every supplied field — so clearing a field
+        in the UI clears it on the item.
+        """
+        raw_code = str(data.get("code", "") or "").strip()
+        if raw_code in (".PLU", ".plu", "PLU", "plu"):
+            raw_code = self.next_plu()
+        if not raw_code:
+            raise ValueError("item code is required")
+        code = raw_code
+        desc = str(data.get("description", "") or "").strip()
+        if not desc:
+            raise ValueError("description is required")
+        original = (original_code or "").strip() or None
+        old = self.get_item(original) if original else None
+        if original and old is None:
+            raise KeyError(f"item not found: {original}")
+        existing = self.get_item(code)
+        if existing is not None and (old is None or code != old["code"]):
+            raise ValueError(f"item code already exists: {code}")
+        coerced = self._coerce_item(data)
+        ts = now_iso()
+        if old is None:
+            base = {k: (None if k in NUMERIC_ITEM_FIELDS else "") for k in ITEM_DB_KEYS}
+            base.update(ITEM_DEFAULTS)
+            for k in ITEM_DB_KEYS:
+                if k in data:
+                    base[k] = coerced[k]
+            base["item_int"] = self._next_item_int()
+            base["date_added"] = base.get("date_added") or today_iso()
+            cols = ["code"] + list(ITEM_DB_KEYS) + ["created_at", "updated_at"]
+            vals = [code] + [base.get(k) for k in ITEM_DB_KEYS] + [ts, ts]
+            self.conn.execute(
+                f"INSERT INTO items({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})", vals)
+            self.conn.commit()
+            return {"action": "added", "code": code, "item": self.get_item(code)}
+        # edit (possibly rename)
+        if code != old["code"]:
+            self.conn.execute("UPDATE items SET code=? WHERE code=?", (code, old["code"]))
+            self.conn.execute("UPDATE sales_lines SET item_code=? WHERE item_code=?", (code, old["code"]))
+            self.conn.execute("UPDATE OR IGNORE counts SET code=? WHERE code=?", (code, old["code"]))
+            self.conn.execute("DELETE FROM counts WHERE code=?", (old["code"],))
+        base = {k: old[k] for k in ITEM_DB_KEYS}
+        for k in ITEM_DB_KEYS:
+            if k in data:
+                base[k] = coerced[k]
+        if not str(base.get("description") or "").strip():
+            raise ValueError("description is required")
+        base["item_int"] = old["item_int"] if old["item_int"] not in (None, "") else self._next_item_int()
+        sets = ", ".join(f"{k}=?" for k in ITEM_DB_KEYS)
+        self.conn.execute(
+            f"UPDATE items SET {sets}, updated_at=? WHERE code=?",
+            [base.get(k) for k in ITEM_DB_KEYS] + [ts, code],
+        )
+        self.conn.commit()
+        return {"action": "updated", "code": code, "item": self.get_item(code)}
+
+    def update_item_fields(self, code: str, updates: dict) -> sqlite3.Row:
+        """Update only the supplied fields of an existing item."""
+        item = self.get_item(code)
+        if item is None:
+            raise KeyError(f"item not found: {code}")
+        coerced = self._coerce_item(updates)
+        sets = {}
+        for k in updates:
+            if k in ITEM_DB_KEYS and k not in ("item_int",):
+                sets[k] = coerced[k]
+        if not sets:
+            return item
+        ts = now_iso()
+        sql = ", ".join(f"{k}=?" for k in sets)
+        self.conn.execute(f"UPDATE items SET {sql}, updated_at=? WHERE code=?",
+                          list(sets.values()) + [ts, code])
+        self.conn.commit()
+        return self.get_item(code)
+
+    def delete_item(self, code: str) -> bool:
+        item = self.get_item(code)
+        if item is None:
+            raise KeyError(f"item not found: {code}")
+        n = self.conn.execute(
+            "SELECT COUNT(*) FROM sales_lines WHERE item_code=?", (code,)).fetchone()[0]
+        if n:
+            raise ValueError(
+                f"item {code} has sales history ({n} line(s)) and cannot be deleted; "
+                "inactivate it or merge it into another item instead")
+        self.conn.execute("DELETE FROM items WHERE code=?", (code,))
+        self.conn.execute("DELETE FROM counts WHERE code=?", (code,))
+        self.conn.commit()
+        return True
+
+    def merge_items(self, source_code: str, target_code: str) -> dict:
+        """Merge source item into target: move sales history, counts, then delete source."""
+        source = self.get_item(source_code)
+        target = self.get_item(target_code)
+        if source is None:
+            raise KeyError(f"item not found: {source_code}")
+        if target is None:
+            raise KeyError(f"item not found: {target_code}")
+        if source["code"] == target["code"]:
+            raise ValueError("cannot merge an item into itself")
+        moved = self.conn.execute(
+            "SELECT COUNT(*) FROM sales_lines WHERE item_code=?", (source["code"],)).fetchone()[0]
+        self.conn.execute(
+            "UPDATE sales_lines SET item_code=?, item_int=?, department=?, category_code=? WHERE item_code=?",
+            (target["code"], target["item_int"], target["department"],
+             target["category_code"], source["code"]),
+        )
+        for row in self.conn.execute(
+                "SELECT count_month, qty FROM counts WHERE code=?", (source["code"],)).fetchall():
+            ex = self.conn.execute(
+                "SELECT 1 FROM counts WHERE count_month=? AND code=?",
+                (row["count_month"], target["code"])).fetchone()
+            if ex:
+                self.conn.execute(
+                    "UPDATE counts SET qty=qty+? WHERE count_month=? AND code=?",
+                    (row["qty"] or 0, row["count_month"], target["code"]))
+            else:
+                self.conn.execute(
+                    "UPDATE counts SET code=? WHERE count_month=? AND code=?",
+                    (target["code"], row["count_month"], source["code"]))
+        self.conn.execute("DELETE FROM items WHERE code=?", (source["code"],))
+        self.conn.commit()
+        return {"source": source["code"], "target": target["code"], "sales_lines_moved": moved}
+
+    def replace_item_text(self, search: str, replace: str,
+                          fields: tuple[str, ...] = ("description", "pack_size", "receipt_desc"),
+                          include_inactive: bool = True) -> dict:
+        """Case-insensitive find/replace on item text (menu 6.9 / path 6.22)."""
+        if not search:
+            raise ValueError("search text is required")
+        allowed = [f for f in fields if f in ITEM_DB_KEYS]
+        if not allowed:
+            raise ValueError("no valid text fields selected")
+        rows = self.list_items()
+        changed = 0
+        ts = now_iso()
+        for r in rows:
+            if not include_inactive and (r["active"] or "").upper() == "N":
+                continue
+            updates = {}
+            for f in allowed:
+                val = str(r[f] or "")
+                if search.lower() in val.lower():
+                    new = re.sub(re.escape(search), lambda _m: replace, val, flags=re.I)
+                    if new != val:
+                        updates[f] = new
+            if updates:
+                sets = ", ".join(f"{k}=?" for k in updates)
+                self.conn.execute(f"UPDATE items SET {sets}, updated_at=? WHERE code=?",
+                                  list(updates.values()) + [ts, r["code"]])
+                changed += 1
+        self.conn.commit()
+        return {"changed": changed, "search": search, "replace": replace, "fields": allowed}
+
+    # ------------------------------------------------------------------ records (4.2 categories)
+    def save_category(self, data: dict, original_code: str | None = None) -> dict:
+        raw_code = str(data.get("code", "") or "").strip()[:8]
+        if not raw_code:
+            raise ValueError("category code is required (max 8 characters)")
+        desc = str(data.get("description", "") or "").strip()[:30]
+        if not desc:
+            raise ValueError("category description is required (max 30 characters)")
+        original = (original_code or "").strip() or None
+        old = None
+        if original:
+            old = self.conn.execute("SELECT * FROM categories WHERE code=?", (original,)).fetchone()
+            if old is None:
+                raise KeyError(f"category not found: {original}")
+        existing = self.conn.execute("SELECT code FROM categories WHERE code=?", (raw_code,)).fetchone()
+        if existing is not None and (old is None or raw_code != old["code"]):
+            raise ValueError(f"category code already exists: {raw_code}")
+        food = yn(data.get("food_item"), "Y")
+        rw = yn(data.get("random_weight"), "N")
+        margin = parse_number(data.get("margin"))
+        ts = now_iso()
+        if old is None:
+            self.conn.execute(
+                """INSERT INTO categories(code, description, food_item, random_weight, margin,
+                   category_int, updated_at) VALUES(?,?,?,?,?,?,?)""",
+                (raw_code, desc, food, rw, margin, self._next_category_int(), ts),
+            )
+            action = "added"
+        else:
+            if raw_code != old["code"]:
+                self.conn.execute("UPDATE items SET category_code=? WHERE category_code=?",
+                                  (raw_code, old["code"]))
+            self.conn.execute(
+                """UPDATE categories SET code=?, description=?, food_item=?, random_weight=?,
+                   margin=?, updated_at=? WHERE code=?""",
+                (raw_code, desc, food, rw, margin, ts, old["code"]),
+            )
+            action = "updated"
+        self.conn.commit()
+        row = self.conn.execute("SELECT * FROM categories WHERE code=?", (raw_code,)).fetchone()
+        return {"action": action, "code": raw_code, "category": row}
+
+    def delete_category(self, code: str) -> bool:
+        row = self.conn.execute("SELECT * FROM categories WHERE code=?", (code,)).fetchone()
+        if row is None:
+            raise KeyError(f"category not found: {code}")
+        n = self.conn.execute(
+            "SELECT COUNT(*) FROM items WHERE category_code=?", (code,)).fetchone()[0]
+        if n:
+            raise ValueError(f"category {code} is used by {n} item(s); merge it or reassign items first")
+        self.conn.execute("DELETE FROM categories WHERE code=?", (code,))
+        self.conn.commit()
+        return True
+
+    def merge_categories(self, source_code: str, target_code: str) -> dict:
+        source = self.conn.execute("SELECT * FROM categories WHERE code=?", (source_code,)).fetchone()
+        target = self.conn.execute("SELECT * FROM categories WHERE code=?", (target_code,)).fetchone()
+        if source is None:
+            raise KeyError(f"category not found: {source_code}")
+        if target is None:
+            raise KeyError(f"category not found: {target_code}")
+        if source["code"] == target["code"]:
+            raise ValueError("cannot merge a category into itself")
+        moved = self.conn.execute(
+            "UPDATE items SET category_code=? WHERE category_code=?",
+            (target["code"], source["code"]),).rowcount
+        self.conn.execute("DELETE FROM categories WHERE code=?", (source["code"],))
+        self.conn.commit()
+        return {"source": source["code"], "target": target["code"], "items_moved": moved}
+
+    # ------------------------------------------------------------------ records (6 inventory / locations)
+    def record_count(self, raw_code: str, qty, month: str | None = None) -> dict:
+        """6.1.2 periodic count: store counted qty for the month and set item QOH."""
+        item = self.find_item(raw_code, include_inactive=True)
+        if item is None:
+            raise KeyError(f"unknown item code: {raw_code}")
+        q = parse_number(qty)
+        if q is None or q < 0:
+            raise ValueError(f"invalid counted quantity: {qty}")
+        month = month or today_iso()[:7]
+        ts = now_iso()
+        self.conn.execute("UPDATE items SET qty_on_hand=?, updated_at=? WHERE code=?",
+                          (q, ts, item["code"]))
+        self.conn.execute(
+            """INSERT INTO counts(count_month, code, qty, description, imported_at)
+               VALUES(?,?,?,?,?) ON CONFLICT(count_month, code) DO UPDATE SET
+               qty=excluded.qty, description=excluded.description, imported_at=excluded.imported_at""",
+            (month, item["code"], q, item["description"] or "", ts),
+        )
+        self.conn.commit()
+        return {"code": item["code"], "description": item["description"], "qty": q, "month": month}
+
+    def list_locations(self) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM locations ORDER BY location_code").fetchall()
+
+    def save_location(self, code: str, description: str = "", linear_feet=None) -> dict:
+        c = str(code or "").strip()
+        if not c:
+            raise ValueError("location code is required")
+        feet = parse_number(linear_feet)
+        self.conn.execute(
+            """INSERT INTO locations(location_code, description, linear_feet) VALUES(?,?,?)
+               ON CONFLICT(location_code) DO UPDATE SET description=excluded.description,
+               linear_feet=excluded.linear_feet""",
+            (c, str(description or "").strip(), feet),
+        )
+        self.conn.commit()
+        return {"code": c, "description": str(description or "").strip(), "linear_feet": feet}
+
+    def delete_location(self, code: str) -> bool:
+        cur = self.conn.execute("DELETE FROM locations WHERE location_code=?", (code,))
+        if cur.rowcount == 0:
+            raise KeyError(f"location not found: {code}")
+        self.conn.commit()
+        return True
+
+    # ------------------------------------------------------------------ pricing helpers / system
+    @staticmethod
+    def price_from_margin(cost, margin_pct):
+        if cost is None or margin_pct is None:
+            return None
+        m = float(margin_pct)
+        if m >= 100:
+            raise ValueError("margin must be less than 100%")
+        return round(float(cost) / (1 - m / 100.0), 2)
+
+    @staticmethod
+    def margin_from_price(cost, srp):
+        if cost is None or srp in (None, 0):
+            return None
+        return round((float(srp) - float(cost)) / float(srp) * 100.0, 2)
+
+    def backup_database(self, target_path: str) -> str:
+        """Backup the simulator database with SQLite's consistent backup API."""
+        target_path = os.path.abspath(target_path)
+        os.makedirs(os.path.dirname(target_path) or ".", exist_ok=True)
+        self.conn.commit()
+        dst = sqlite3.connect(target_path)
+        try:
+            self.conn.backup(dst)
+        finally:
+            dst.close()
+        return target_path
+
+    def void_sale(self, sale_date: str | None = None, txn_no: int | None = None,
+                  txn_type: str = "S", register_no: str = "1") -> dict:
+        """Flag a sale/return as voided (menu 1.2)."""
+        sale_date = parse_date_iso(sale_date) if sale_date else today_iso()
+        if txn_no is None:
+            row = self.conn.execute(
+                "SELECT MAX(txn_no) AS m FROM sales_headers WHERE txn_type=? AND sale_date=?",
+                (txn_type, sale_date)).fetchone()
+            txn_no = row["m"]
+        if not txn_no:
+            raise KeyError("no sale to void")
+        cur = self.conn.execute(
+            """UPDATE sales_headers SET void_flag='Y' WHERE txn_type=? AND sale_date=?
+               AND txn_no=? AND register_no=?""",
+            (txn_type, sale_date, int(txn_no), str(register_no)),
+        )
+        if cur.rowcount == 0:
+            raise KeyError(f"sale #{txn_no} not found on {sale_date}")
+        self.conn.commit()
+        return {"sale_date": sale_date, "txn_no": int(txn_no), "void_flag": "Y"}
+
+    # ------------------------------------------------------------------ reports (menu 3 & 8.10 & 6)
+    def _date_range(self, date_from: str | None, date_to: str | None) -> tuple[str, str]:
+        df = parse_date_iso(date_from) if date_from else ""
+        dt = parse_date_iso(date_to) if date_to else ""
+        if not df and not dt:
+            d = self.latest_sale_date()
+            return d, d
+        df = df or dt
+        dt = dt or df
+        return df, dt
+
+    def sales_recap_text(self, date_from: str | None = None, date_to: str | None = None) -> str:
+        df, dt = self._date_range(date_from, date_to)
+        hrows = self.conn.execute(
+            """SELECT txn_type, tender, COUNT(*) AS n, COALESCE(SUM(gross_sale),0) AS gross,
+               COALESCE(SUM(total_discount),0) AS disc, COALESCE(SUM(total_sale),0) AS total,
+               COALESCE(SUM(sales_tax),0) AS tax, COALESCE(SUM(net_sale),0) AS net,
+               COALESCE(SUM(cogs),0) AS cogs, COALESCE(SUM(gross_profit),0) AS gp,
+               COALESCE(SUM(items_count),0) AS items
+               FROM sales_headers WHERE sale_date BETWEEN ? AND ? AND COALESCE(void_flag,'') != 'Y'
+               GROUP BY txn_type, tender""", (df, dt)).fetchall()
+        sale = {"n": 0, "gross": 0.0, "disc": 0.0, "total": 0.0, "tax": 0.0,
+                "net": 0.0, "cogs": 0.0, "gp": 0.0, "items": 0}
+        ret = {"n": 0, "gross": 0.0, "disc": 0.0, "total": 0.0, "tax": 0.0,
+               "net": 0.0, "cogs": 0.0, "gp": 0.0, "items": 0}
+        tenders: dict[str, float] = {}
+        for r in hrows:
+            target = sale if r["txn_type"] == "S" else ret
+            target["n"] += r["n"]
+            for k in ("gross", "disc", "total", "tax", "net", "cogs", "gp"):
+                target[k] += float(r[k] or 0)
+            if r["txn_type"] == "S":
+                target["items"] += int(r["items"] or 0)
+                tenders[r["tender"] or "cash"] = tenders.get(r["tender"] or "cash", 0.0) + float(r["total"] or 0)
+        lines = [
+            self.get_meta("store_name", "CoPOS Sim Store"),
+            "CoPOS SALES RECAP",
+            f"From {df} to {dt}",
+            "",
+            "SALES",
+            f"  Transactions : {sale['n']}",
+            f"  Gross Sales  : ${sale['gross']:.2f}",
+            f"  Discounts    : ${sale['disc']:.2f}",
+            f"  Sales Tax    : ${sale['tax']:.2f}",
+            f"  Net Sales    : ${sale['net']:.2f}",
+            f"  Cost of Goods: ${sale['cogs']:.2f}",
+            f"  Gross Profit : ${sale['gp']:.2f}",
+            f"  Items Sold   : {sale['items']}",
+            "",
+            "RETURNS",
+            f"  Returns      : {ret['n']}",
+            f"  Return Total : ${ret['net']:.2f}",
+            f"  Return Tax   : ${ret['tax']:.2f}",
+            "",
+            "TENDERS (sales)",
+        ]
+        for k in sorted(tenders):
+            lines.append(f"  {k:<12} : ${tenders[k]:.2f}")
+        if not tenders:
+            lines.append("  (none)")
+        lines += ["",
+                  f"NET SALES LESS RETURNS: ${sale['net'] - ret['net']:.2f}",
+                  f"GROSS PROFIT LESS RETURNS: ${sale['gp'] - ret['gp']:.2f}"]
+        return "\n".join(lines) + "\n"
+
+    def department_sales_text(self, date_from: str | None = None,
+                              date_to: str | None = None) -> str:
+        df, dt = self._date_range(date_from, date_to)
+        rows = self.conn.execute(
+            """SELECT COALESCE(NULLIF(l.department,''), '?') AS dept,
+               COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.extension - l.discount ELSE -(l.extension - l.discount) END),0) AS net,
+               COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END),0) AS qty,
+               COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.cogs ELSE -l.cogs END),0) AS cogs,
+               COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.gross_profit ELSE -l.gross_profit END),0) AS gp
+               FROM sales_lines l JOIN sales_headers h
+                 ON h.txn_type=l.txn_type AND h.sale_date=l.sale_date AND h.txn_no=l.txn_no
+                 AND h.register_no=l.register_no
+               WHERE l.sale_date BETWEEN ? AND ? AND COALESCE(h.void_flag,'') != 'Y'
+               GROUP BY dept ORDER BY dept""", (df, dt)).fetchall()
+        lines = [self.get_meta("store_name", "CoPOS Sim Store"),
+                 f"CoPOS DEPARTMENT SALES  {df} .. {dt}", "",
+                 f"{'Dept':<6} {'Qty':>9} {'Net Sales':>12} {'COGS':>10} {'Gross Profit':>14}"]
+        tot = [0.0, 0.0, 0.0, 0.0]
+        for r in rows:
+            lines.append(f"{r['dept']:<6} {r['qty']:>9g} {r['net']:>12.2f} {r['cogs']:>10.2f} {r['gp']:>14.2f}")
+            tot[0] += r["qty"]; tot[1] += r["net"]; tot[2] += r["cogs"]; tot[3] += r["gp"]
+        lines.append("-" * 56)
+        lines.append(f"{'TOTAL':<6} {tot[0]:>9g} {tot[1]:>12.2f} {tot[2]:>10.2f} {tot[3]:>14.2f}")
+        return "\n".join(lines) + "\n"
+
+    def returns_report_text(self, date_from: str | None = None,
+                            date_to: str | None = None) -> str:
+        df, dt = self._date_range(date_from, date_to)
+        rows = self.conn.execute(
+            """SELECT l.sale_date, l.txn_no, l.item_code, COALESCE(i.description, '') AS description,
+               l.qty, l.price_used, l.extension
+               FROM sales_lines l LEFT JOIN items i ON i.code = l.item_code
+               WHERE l.txn_type='R' AND l.sale_date BETWEEN ? AND ? ORDER BY l.sale_date, l.txn_no, l.line_no""",
+            (df, dt)).fetchall()
+        lines = [self.get_meta("store_name", "CoPOS Sim Store"),
+                 f"CoPOS RETURNS  {df} .. {dt}", ""]
+        if not rows:
+            lines.append("No returns in date range.")
+        else:
+            lines.append(f"{'Date':<11} {'Ret#':>5} {'Item Code':<15} {'Description':<30} {'Qty':>7} {'Price':>8} {'Ext':>9}")
+            for r in rows:
+                lines.append(f"{r['sale_date']:<11} {r['txn_no']:>5} {r['item_code']:<15} "
+                             f"{(r['description'] or '')[:30]:<30} {r['qty']:>7g} "
+                             f"{r['price_used'] or 0:>8.2f} {r['extension'] or 0:>9.2f}")
+        return "\n".join(lines) + "\n"
+
+    def top_items_report_text(self, limit: int = 15, date_from: str | None = None,
+                              date_to: str | None = None) -> str:
+        df, dt = self._date_range(date_from, date_to)
+        rows = self.conn.execute(
+            """SELECT l.item_code AS code, i.description AS description,
+               COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END),0) AS qty,
+               COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.extension - l.discount
+                                 ELSE -(l.extension - l.discount) END),0) AS net,
+               COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.cogs ELSE -l.cogs END),0) AS cogs
+               FROM sales_lines l
+               LEFT JOIN items i ON i.code = l.item_code
+               JOIN sales_headers h ON h.txn_type=l.txn_type AND h.sale_date=l.sale_date
+                 AND h.txn_no=l.txn_no AND h.register_no=l.register_no
+               WHERE l.sale_date BETWEEN ? AND ? AND COALESCE(h.void_flag,'') != 'Y'
+               GROUP BY l.item_code ORDER BY net DESC, qty DESC LIMIT ?""",
+            (df, dt, int(limit))).fetchall()
+        lines = [self.get_meta("store_name", "CoPOS Sim Store"),
+                 f"CoPOS TOP ITEMS  {df} .. {dt}", "",
+                 f"{'Code':<15} {'Description':<32} {'Qty':>7} {'Net':>9} {'COGS':>8} {'GP':>8}"]
+        for r in rows:
+            net = float(r["net"] or 0)
+            cogs = float(r["cogs"] or 0)
+            desc = (r["description"] or "")[:32]
+            lines.append(f"{r['code']:<15} {desc:<32} {r['qty']:>7g} {net:>9.2f} {cogs:>8.2f} {net - cogs:>8.2f}")
+        if not rows:
+            lines.append("No sales in date range.")
+        return "\n".join(lines) + "\n"
+
+    def inventory_valuation_text(self) -> str:
+        rows = self.conn.execute("SELECT * FROM items WHERE COALESCE(active,'Y') != 'N' ORDER BY code").fetchall()
+        units = value_cost = value_retail = 0.0
+        missing_cost = missing_price = 0
+        lines = [self.get_meta("store_name", "CoPOS Sim Store"),
+                 "CoPOS INVENTORY VALUATION / STATUS", "",
+                 f"{'Code':<15} {'Description':<32} {'QOH':>8} {'Cost':>8} {'SRP':>8} {'Retail':>9}"]
+        for r in rows:
+            qty = float(r["qty_on_hand"] or 0)
+            cost = r["unit_cost"]
+            srp = r["unit_srp"]
+            units += qty
+            if cost not in (None, ""):
+                value_cost += qty * float(cost)
+            else:
+                missing_cost += 1
+            if srp not in (None, ""):
+                value_retail += qty * float(srp)
+            else:
+                missing_price += 1
+            cost_s = f"{float(cost):8.2f}" if cost not in (None, "") else f"{'-':>8}"
+            srp_s = f"{float(srp):8.2f}" if srp not in (None, "") else f"{'-':>8}"
+            lines.append(f"{r['code']:<15} {(r['description'] or '')[:32]:<32} {qty:>8g} "
+                         f"{cost_s} {srp_s} {qty * float(srp or 0):>9.2f}")
+        lines += ["-" * 82,
+                  f"Active items: {len(rows)}   Units on hand: {units:g}",
+                  f"Cost value  : ${value_cost:.2f}",
+                  f"Retail value: ${value_retail:.2f}",
+                  f"Potential margin: {((value_retail - value_cost) / value_retail * 100) if value_retail else 0:.1f}%",
+                  f"Items missing cost: {missing_cost}   Items missing price: {missing_price}"]
+        return "\n".join(lines) + "\n"
+
+    def items_missing_cost_text(self) -> str:
+        rows = self.conn.execute(
+            """SELECT code, description, category_code, unit_srp FROM items
+               WHERE COALESCE(active,'Y') != 'N' AND (unit_cost IS NULL OR unit_cost <= 0)
+               ORDER BY code""").fetchall()
+        lines = [self.get_meta("store_name", "CoPOS Sim Store"),
+                 "CoPOS ITEMS MISSING COST (8.10.7)", ""]
+        if not rows:
+            lines.append("All active items have a unit cost.")
+        for r in rows:
+            srp = r["unit_srp"]
+            lines.append(f"{r['code']:<15} {(r['description'] or '')[:32]:<32} "
+                         f"cat {r['category_code'] or '-':<8} SRP {float(srp) if srp not in (None, '') else 0:.2f}")
+        lines.append(f"\n{len(rows)} active item(s) missing cost.")
+        return "\n".join(lines) + "\n"
+
+    def items_on_sale_text(self, on_date: str | None = None) -> str:
+        on_date = parse_date_iso(on_date) if on_date else today_iso()
+        rows = self.conn.execute(
+            """SELECT * FROM items WHERE COALESCE(active,'Y') != 'N'
+               AND sale_price IS NOT NULL AND sale_price > 0 ORDER BY code""").fetchall()
+        lines = [self.get_meta("store_name", "CoPOS Sim Store"),
+                 f"CoPOS ITEMS ON SALE  ({on_date})", "",
+                 f"{'Code':<15} {'Description':<30} {'SRP':>7} {'Sale':>7} {'Starts':<11} {'Ends':<11} Active?"]
+        n = 0
+        for r in rows:
+            starts = parse_date_iso(r["sale_starts"] or "")
+            ends = parse_date_iso(r["sale_ends"] or "")
+            in_window = (not starts or on_date >= starts) and (not ends or on_date <= ends)
+            n += 1 if in_window else 0
+            lines.append(f"{r['code']:<15} {(r['description'] or '')[:30]:<30} {float(r['unit_srp'] or 0):>7.2f} "
+                         f"{float(r['sale_price'] or 0):>7.2f} {starts or '-':<11} {ends or '-':<11} "
+                         f"{'YES' if in_window else 'no'}")
+        if not rows:
+            lines.append("No items have a sale price assigned.")
+        else:
+            lines.append(f"\n{n} sale price(s) active on {on_date}.")
+        return "\n".join(lines) + "\n"

@@ -2,157 +2,219 @@
 
 ## Purpose
 
-Clean-room, CoPOS-compatible simulator used to test
-[`copos-bridge`](../copos-bridge) exports/imports without real CoPOS or real
-store databases. It implements the *published* CoPOS data interfaces:
+Clean-room, blue-screen CoPOS-style simulator + test double for
+[`copos-bridge`](../copos-bridge), without real CoPOS or store modifications.
+Built from CoPOS's published templates, the CoPOS Manual Draft (2012) and the
+public CoPOS Reports screenshots/knowledge-base pages (screenshots at
+`https://copos.com/resources/copos-reports/` e.g.
+`.../2026/09/Screenshot_Main-Menu.jpg`, `Screenshot_1.1.jpg`,
+`.../2024/05/Screenshot_4.1.jpg`, `Screenshot_4.2.jpg`,
+`.../2026/02/Screenshot_6.1.2.jpg`, `Screenshot_8.1.jpg`).
 
-- 74-column Item Template (`ITEMS###.TXT`) reader/writer
-- `ITMCAT.TXT` category import/export
-- `IPTMP###.TXT` price-change import (and an export counterpart)
-- `SA######.TXT` sale-file import
-- 18-column movement report export (6-month / 3-month / 30-day windows)
-- `INYYYYMM.TXT` count export/import (+ CoSAT worksheet count layout fallback)
-- Location file import
-- `txMMDDYY.txt` Transaction Log export (S H 104 / S L 36 / R H 40 / R L 22
-  fields, May 2021 TLOG specification)
-- Register sale / return with totals that populate the TLOG
+Two **data sources** share one UI/CLI surface:
 
-Not affiliated with CoPOS. No CoPOS code/binaries/templates are bundled. See
-`copos-bridge/HANDOFF.md` for the public source URLs used when building the
-codecs.
+1. **CoPOS database** (`CoPOSSim`, read/write) — simulator SQLite DB. Import
+   store CoPOS exports here, ring sales, edit items/categories/locations/
+   pricing/counts, run reports.
+2. **App database** (`AppCatalogSource`, **READ-ONLY**) — CoPOS-style view over
+   the user's `barcode-inventory` labeled SQLite databases
+   (`../barcode-inventory/databases`, `--app-db DIR`, or `$BARCODE_DB_DIR`).
+   Shows the app catalog in the same CoPOS screens ("conversely"), with a
+   `Source DB` column; all writes/sales/imports/backups are refused.
+
+Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 
 ## Architecture
 
 ```
-sim_app.py (Tk green-screen GUI) ─┐
-copos_sim_cli.py (argparse CLI) ──┼─► copos_sim_db.CoPOSSim (SQLite) ─► files
-test_copos_sim.py (unittest) ─────┘          │
-                                             └─ copos_codec.py (tsv/TLOG codecs)
+sim_app.py (Tk blue-screen GUI) ──┐
+                                  ├─► active source (self.db)
+copos_sim_cli.py (argparse CLI) ──┘     ├─ CoPOSSim (copos_sim_db.py, read/write)
+test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (TSV/TLOG codecs)
+                                         └─ AppCatalogSource (copos_sources.py, read-only)
+                                                └ reads barcode-inventory databases/*.db
 ```
 
-- **Model first**: all logic is in `copos_sim_db.py`; `copos_codec.py` holds
-  standalone file layouts/readers/writers; GUI and CLI are thin layers.
-- **DB tables** (`CoPOSSim.__init__`):
-  - `items` — `code` PK + all 74 template keys except `code`/`old_code` as
-    columns (numeric/date fields coerced; `item_int` internal number), plus
-    `created_at`, `updated_at`.
-  - `categories` — code, description, food/random-weight, margin,
-    `category_int` (sequential), updated_at.
-  - `locations` — location_code, description, linear_feet.
-  - `sales_headers` — txn_type S/R, ISO sale_date, txn_no, register_no,
-    cashier, member fields, gross/discount/total/tax/net, items_count, cogs,
-    gross_profit, void_flag, tender, sale_time, return_method,
-    seconds_to_ring, created_at; unique `(txn_type, sale_date, txn_no, register_no)`.
-  - `sales_lines` — txn_type, sale_date, txn_no, line_no, register_no,
-    item_code, item_int, qty, price_used, base_price, extension, sales_tax,
-    cogs, gross_profit, discount, sale_indicator, department, category_code,
-    food/random_weight, units_of_sale; unique per transaction+line.
-  - `counts` — snapshot per (count_month, code).
-  - `meta` — `store_name`, `tax_rate` (7.0), `member_discount_rate` (10.0),
-    `next_category_int`; `import_log` audit table.
-- **Lookup** (`find_item`): exact code → `alt_code` → PLU dot/zero-padding
-  variants → zero-padded GTIN canonical equivalence; inactive items hidden
-  unless `include_inactive=True`. Exact match always wins (e.g. a 13-digit
-  variant resolves to itself, not its 12-digit sibling).
-- **Import semantics**: blank cells never erase existing values; new items get
-  defaults; `old_code` renames when the new code is free; category
-  code/description truncated to 8/30 chars; pricing matches exact code then
-  canonical GTIN; sale file matches code or vendor SKU; counts set absolute QOH
-  and snapshot.
-- **TLOG export**: `_tlog_txns(sale_date)` reads headers for the date, maps
-  them into the documented TLOG field-name dicts, attaches ordered lines
-  (joined via `category_int` for category internal numbers), and serialises
-  through `copos_codec.tlog_text` (each row exactly 104/36/40/22 fields).
-  Sale headers map `cash_paid_in`/`credit_card_paid_in`/`check_paid_in` by
-  tender; `gross_sale` includes tax per the spec's example arithmetic.
-- **Movement export**: computes net quantities (sales − returns) since
-  today−183/−92/−30 days; COGS at current unit cost; gross profit/margins;
-  `date_last_sold` from the latest line; `inactive` = Y when `active` = N.
-- **Counts export**: writes a header row + current QOH per item, snapshots
-  into `counts` for the month.
-- **Dirty seed** (`seed_dirty_demo`): 8 categories (incl. code `"dairy "` with
-  trailing space and an over-length description), 3 locations, 18 items
-  (12/13-digit duplicate GTIN pair, `.1001` LBS PLU, 4-digit PLU `1002`,
-  `ALT778899` alt-code alias, missing category `DAIR`, lower-case category
-  `"chip "`, inactive item, negative QOH, blank cost/brand, lowercase
-  description, valid check digits generated with `make_gtin`, invalid? no —
-  all generated valid), plus 3 sales on different dates (today with member
-  discount + weighted line, 10 days ago with alt-code scan, 40 days ago) and
-  1 return today.
-- **GUI**: dark CRT palette (`#03150a` / `#4dff9a`), monospace font, header
-  status, content frame rebuilt per screen, bottom `choice_bar` buttons, status
-  strip. Test-friendly methods: `show_register`, `ring_item`, `tender_sale`,
-  `clear_sale`, `refresh_items`, `refresh_categories`, `refresh_inventory`,
-  `do_import_file`, `do_export`, `export_text`, `default_export_name`.
-  Cart preview recomputes totals (gross/discount/tax/total) from cart entries;
-  sale writes only on tender.
+- **Model first**: all logic lives in `copos_sim_db.py` and `copos_sources.py`;
+  GUI/CLI are thin layers. Source objects expose the same read/export/report
+  methods (`item_count`, `category_count`, `list_items(search, limit)`,
+  `find_item`, `get_item`, `list_categories`, `category_int`,
+  `counts_summary`, `sales_summary`, `latest_sale_date`, `get_meta`,
+  `active_sale_price`, `export_items_text`, `export_categories_text`,
+  `export_pricing_text`, `export_movement_text`, `export_counts_text`,
+  `export_tlog_text`, report methods). `AppCatalogSource` raises
+  `SourceUnavailable` for write methods; CLI/GUI also guard via `read_only`.
+- **DB tables** (`CoPOSSim.__init__`): `items` (code PK + all 74 template keys
+  except code/old_code + created_at/updated_at), `categories` (+ category_int),
+  `locations`, `sales_headers` (txn_type S/R, ISO sale_date, txn_no,
+  register_no, cashier/member, gross/discount/total/tax/net, items_count, cogs,
+  gross_profit, void_flag, tender, sale_time, return_method), `sales_lines`
+  (unique txn_type+sale_date+txn_no+line_no+register_no), `counts`
+  (month+code snapshot), `meta` (store_name, tax_rate 7.0,
+  member_discount_rate 10.0, next_category_int), `import_log`.
+- **Lookup** (`find_item`): exact code → alt_code → PLU dot/zero-pad variants →
+  canonical GTIN equivalence; inactive hidden unless `include_inactive=True`.
+  App source: exact → canonical (14-digit zfill / PLU canonical) → PLU variants.
+- **Import semantics**: blank template cells never erase existing values; new
+  items get defaults; `old_code` renames with collision check; categories code
+  ≤8/desc ≤30; pricing matches exact then canonical; sale file matches code or
+  vendor SKU; counts set absolute QOH + snapshot.
+- **Large dataset import**: `import_items_text` now computes
+  `next_int = self._next_item_int()` once and increments per inserted item
+  (previously called`_next_item_int()` per row = quadratic). Measured 5,000
+  rows: text 700 KB → import **0.59 s**, export 0.82 s. Import is a single
+  transaction (one commit at end). GUI `refresh_items`/`refresh_inventory`
+  render at most `MAX_TABLE_ROWS = 3000` rows with a `(showing first N)` note;
+  CLI `list-items --limit N`.
+- **AppCatalogSource details** (`copos_sources.py`):
+  - discovers top-level `*.db` in the databases dir, honors `order.json`
+    labels like barcode-inventory, display labels = first letter upper.
+  - reads only `products` columns present; skips DBs with missing table/upc
+    and records `error` in `databases`.
+  - dedupe per canonical key: prefers qty > 0, then usable price, then title,
+    then earlier DB order (same preference as bridge export); `source_db`
+    keeps the winning aisle; `source_duplicates` count.
+  - categories derived: sorted distinct `category` names → unique uppercase
+    ≤8 codes; descriptions title-cased ≤30; Produce/Bulk/Meat/Seafood/Deli/
+    Bakery/Floral get random_weight Y + LBS.
+  - brand: `brand_display` raw, `brand_code` ≤6 alnum uppercase; unit_srp =
+    first positive of lowest_price then highest_price; department "1";
+    unit_cost None; qty from quantity_on_hand; active Y; food/EBT/discountable
+    Y, taxable N; created_at ISO date; item_int sequential from 1001.
+  - exports: items template (preamble+74 header), categories, pricing (rows
+    with price; cost blank), counts, movement (header-only with blank costs and
+    zero sold windows); TLOG raises `SourceUnavailable` (no sales tables).
+  - report methods: valuation/status actual from items; sales reports return an
+    explanatory "APP DATABASE (READ-ONLY) — no sales transactions" text;
+    missing cost / on-sale explain the app schema lacks cost/sale columns.
+  - `reload()` re-reads disk (called on every switch to app mode, so external
+    app changes are picked up).
+- **GUI authentic blue-screen clone** (`sim_app.py`):
+  - palette: BG `#0000A8`, FG `#FFFFFF`, FG_DIM `#B4CCFF`, INPUT_BG `#00AAAA`
+    / INPUT_FG `#000000`, BAR_BG `#C0C0C0` / BAR_FG `#000000`, SELECT_BG
+    `#AA0000` / SELECT_FG `#FFFFFF`, WARN `#FFFF66`, RED `#FF5555`,
+    GREEN `#66FF99`; monospace font (DejaVu Sans Mono/Menlo/Liberation/Courier).
+  - header: 3 columns (`v4.4`/time/`[Rel]` left; `<<<< CoPOS - Main Menu >>>>`
+    /`[F10] for Help`/phone center; `Station: 104`/`Job =>: 5`/date right on
+    main menu; sub-screens `[4.1]` / `>>> Title <<<` / date+time).
+  - SOURCE bar with toggle buttons + metadata (CoPOS DB path/items/cats/build
+    or APP DATABASE READ-ONLY summary + relative path).
+  - main menu numbered list `*1)`…`*11)` + ` 12) LOG OUT`, clickable lines,
+    and `Select the desired Option By Number:` cyan prompt entry. Menu paths
+    typed at prompt (`0`/`1`/`1.1`, `4.1`, `4.2`, `4.6`, `6.1.2`, `8.1`,
+    `10.6.1`, `10.6.2`, `11`, `12`…) dispatch via `execute_menu_command`.
+  - submenus use `_render_options` (clickable numbered options + same prompt);
+    option dispatch replaced per menu.
+  - bottom `You Can:` light-gray choice bar (`_set_bar`), first/default action
+    red; disabled state in app mode for mutating actions.
+  - screens: `show_main_menu`, `show_database_menu`, `show_items`,
+    `show_item_editor`, `show_merge_items`, `show_categories`,
+    `show_category_editor`, `show_merge_categories`, `show_locations`,
+    `show_inventory` (+ 6.1.2 count entry), `show_inventory_menu`,
+    `show_pricing`, `show_pricing_menu`, `show_price_editor`
+    (`load_price_item`, `calc_srp_from_margin`, `calc_margin_from_price`,
+    `save_price_form`), `show_replace_text`, `show_import`, `show_export`,
+    `show_reports`/`generate_report`, `show_system_menu`, `show_constants`,
+    `backup_database`, `show_disk_usage`, `show_item_count_info`,
+    `show_other_menu`, `show_calculator`, `show_departments`, `show_help`,
+    `show_scope`; register `ring_item`, `tender_sale`, `tender_return`,
+    `void_last`, `price_check`, `clear_sale`.
+  - source switching: `switch_source("copos"|"app")` loads/reloads app source,
+    clears cart, calls `refresh_store_label()`, re-renders current screen
+    via `_rerender_current()` (mapping includes menu/register/items/editors/
+    categories/locations/inventory/pricing/reports/constants/calculator/
+    replace_text/help), catches FileNotFoundError/OSError/ValueError leaving
+    mode unchanged and showing `APP DATABASE UNAVAILABLE`; status overrides to
+    READ-ONLY message in app mode.
+  - read-only guards: `_writable(action)` used by all mutating methods; app
+    mode also disables buttons in choice bars (state disabled) and shows
+    yellow warnings; `is_readonly()` exposes state. `price_check`, exports
+    (except TLOG), reports, item/category/inventory viewing, search work
+    read-only.
 
 ## Verification status
 
-- `xvfb-run -a python3 -W error::ResourceWarning -m unittest test_copos_sim -v`
-  → 22 tests pass (codecs, TLOG widths/round trip, detection, dirty seed,
-  lookups, sale math/TLOG, price window/override, errors, returns, imports,
-  exports/movement, round trip via export→fresh sim import, CLI flow, GUI
-  register/screens/import/export).
-- GUI screenshots captured under Xvfb and inspected: main menu, register,
-  items table — readable, aligned, no clipped/overlapping widgets. (The `X`
-  visible in captures is the X11 cursor.)
-- Cross-repo round trip lives in `../copos-bridge/test_integration_copos_sim.py`
-  (1 test, passes with this repo present):
-  bridge export → sim demo import/update → sale + PLU sale → sim exports
-  (items/categories/movement/counts/TLOG) → bridge re-import + match plan +
-  counts comparison + apply into fresh fixture.
+- `xvfb-run -a -s "-screen 0 1280x800x24" python3 -W error::ResourceWarning -m unittest
+  test_copos_sim -v` → **31 tests pass** (was 22):
+  - codec/TLOG/detection, dirty seed, lookups, sales math/window/returns/
+    errors, imports/exports/movement, CLI flow (existing)
+  - AppCatalogSource mapping/dedupe/search/counts/reload/read-only guards/
+    exports/reports (new)
+  - EditingAndReportTests: item CRUD + `.PLU` + merge/delete guards/rename +
+    replace text/category CRUD/merge/locations/periodic count; pricing helpers/
+    reports/backup/void; 4,000-row linear import < 10 s (new)
+  - CLI app source list/show/categories/summary/export/tlog-refusal/write
+    refusal/missing dir/sources/report (new)
+  - GUI old register/screens flow + new dual-source switch/read-only test +
+    menu prompt paths/CRUD forms/merge/price editor/reports/constants/backup/
+    calculator/register extras (new)
+- Bridge regression: `../copos-bridge` 27 tests pass, integration test
+  `test_integration_copos_sim` 1 test passes with this repo.
+- Screenshots under Xvfb inspected with vision: main menu, item database,
+  register sale, item editor, app-mode items (read-only banner + Source DB
+  column visible), reports. Layout: no clipped/overlapping widgets; blue/white
+  palette matches public CoPOS screenshots; `X` in captures is X cursor. Item
+  editor two-column form fits comfortably. Minor visual tradeoff: source bar
+  metadata may truncate very long app paths (shortened with relative path +
+  `…` trim); `ReadOnly` item footer was updated to avoid "double-click to edit"
+  wording.
 
 ## Pitfalls / lessons
 
-- **Keyword columns are duplicated headers**: the item template has seven
-  columns all labelled `Keyword`. The codec header mapper assigns them
-  positionally to `keyword1..keyword7` via a usage counter; don't map by
-  label alone or all rows collapse to keyword1.
-- **Items template contains Sale Unit Price / Starts On / Ends On**, so naive
-  file sniffing classified items as `sale_file`. Detection now checks for
-  item-template headers (`Item Category Code` or `Department #`) first. Same
-  fix applied to both repos' codec copies.
-- **Distinct NULL vs blank dates**: newly imported items initially stored
-  empty date columns as SQLite NULL while seeded rows used `''`, causing
-  export/import round-trip mismatches. New-item inserts now coalesce every
-  textual item column to `''` and numeric fields to NULL when not supplied.
-- **`find_item` and inactive items**: `find_item` hides inactive rows by
-  default; tests inspecting inactive demo items must pass
-  `include_inactive=True` or use `get_item`.
-- **Sale number per date**: `txn_no` restarts per date and per txn type
-  (`S`/`R`) — tests expecting `sale_no` must count only same-day sales.
-- **Seed overlaps with bridge fixture codes**: the dirty demo deliberately
-  shares GTINs with common test fixtures (`012000161001`, `400123456...`,
-  `.1001`), which exercises update-vs-add paths in the integration test; keep
-  those overlaps in mind when changing seed codes (integration assertions
-  `added=4 updated=3`, 22 items depend on them).
-- **TLOG safety**: `parse_tlog_text` tolerates ragged rows/orphan lines; the
-  bridge parser preserves line numbers and raw fields for debugging. Field
-  order lists are 0-based arrays whose positions match the spec's 1-based
-  field numbers (index 0 = txn type, index 1 = H/L).
-- **GUI tests**: use `xvfb-run`; a real Tk window is created (no `withdraw`) so
-  button/layout geometry is exercised. Close via `app._on_close()` to commit
-  and close the SQLite connection (otherwise ResourceWarnings / lingering WAL).
-- **Item export/import idempotence**: export writes all 74 columns; importing
-  that file back updates every item with identical values (`updated=N`), which
-  is expected (CoPOS template imports are upserts).
+- **`_set_bar` already wraps labels in `[ ]`** — pass `"Add"` not `"[Add]"` or
+  you get `[[Add]]`.
+- **`_entry` keyword collision**: helper must `kw.pop("font", ...)` or callers
+  passing `font=` raise `TypeError: got multiple values for keyword argument`.
+- **`refresh_items(search=None)` keeps the previous search box text**; pass
+  `""` to clear (tests do).
+- **App source default dir is NOT loaded at startup** unless `source="app"` or
+  `switch_source("app")`; missing dir handled gracefully. `AppCatalogSource`
+  opens DBs with SQLite URI `mode=ro` and closes connections immediately.
+- **GUI dual mode guard test**: `ring_item` in app mode must return None and
+  leave status containing READ-ONLY; `save_item_form` similarly; `do_export`
+  returns `{"kind", "error"}` for TLOG in app mode rather than raising.
+- **Item edit requires `original_code`**: `save_item(data, original_code=...)`
+  treats code collision as duplicate-add error unless editing that same code;
+  explicit form edit clears supplied blank fields; template imports leave blanks
+  alone.
+- **`.PLU` numbering**: `next_plu()` starts at 1001 and treats both `1002` and
+  `.1001` as used 4-digit PLUs; deleting `1002` frees it again.
+- **Delete vs merge**: items with rows in `sales_lines` cannot be deleted
+  (raise ValueError); `merge_items(src, tgt)` moves sales lines (updating
+  item_code/item_int/dept/category), combines counts, then deletes source.
+  Renaming an item updates `sales_lines.item_code` and counts.
+- **Periodic count sets QOH to counted qty** (absolute) and snapshots month;
+  real CoPOS periodic figures use a separate valuation step (documented
+  simplification).
+- **Large import**: only `_next_item_int()` per row was quadratic; fixed by
+  caching. Keep batch imports in one transaction; don't add per-row commits.
+  GUI caps table render at 3000 rows (`MAX_TABLE_ROWS`).
+- **App report methods must always exist** on both sources (GUI report screen
+  calls them in app mode and expects explanatory text for sales reports).
+- **App source `get_meta`/`active_sale_price`** are shims so register price
+  check and constants display don't crash in read-only mode.
+- **GUI tests**: use `xvfb-run`; close every app with `_on_close()` (closes
+  SQLite; ResourceWarning otherwise). Don't call `app._pump` — helper is on the
+  test class (`self._pump(app)`).
+- **Existing seed overlap**: dirty demo shares GTINs with bridge fixture
+  (`012000161001`, `400123456…`, `.1001`); integration asserts added=4
+  updated=3 / 22 items — keep seed codes stable.
 
 ## How to extend
 
-1. **New CoPOS file layout**: add column spec + parser/writer to
-   `copos_codec.py` (mirror in `copos-bridge/copos_formats.py` if the bridge
-   must read it), add a `detect_kind` rule, wire into `import_file`/CLI/GUI.
-2. **More register realism**: split-tender fields, percent discounts beyond
-   member, two-tier tax fields (TLOG has high/low rate fields already),
-   void/rerun sales (`void_flag`, `rerun_from_void`), gift certificates/IOU
-   fields all exist in the TLOG layout dicts — extend `register_sale` and the
-   header/line mapping in `_tlog_txns`.
-3. **Inventory movement on sales** (optional): decrement `qty_on_hand` in
-   `register_sale` if you want count reconciliation after sales; currently
-   left intact on purpose so count comparisons are stable.
-4. **Import TLOG into the simulator**: currently export-only; a parser exists
-   in `copos_codec.parse_tlog_text` if you want to replay transaction logs
-   into the sim DB.
-5. **Catalog template import**: add a codec spec (already present in bridge
-   `copos_formats.py`/tests) if simulator should accept vendor catalogs.
+1. **New CoPOS file layout / import**: add columns+parser/writer to
+   `copos_codec.py` (mirror in `copos-bridge/copos_formats.py` if bridge must
+   read it), `detect_kind` rule, `import_file` branch, CLI/GUI wiring; add both
+   CoPOSSim and AppCatalogSource exports if applicable.
+2. **More CoPOS screens**: follow the pattern of `_render_options` for
+   menu paths, `_set_header`/`_set_bar`; keep the menu number labels faithful
+   to the manual; add dispatch keys under the parent menu and main menu.
+3. **Real CoPOS periodic inventory / floating-fixed margin**: extend
+   `record_count`/price editor with fixed-field semantics; add tests.
+4. **TLOG replay / more register realism**: parser exists
+   (`copos_codec.parse_tlog_text`); split tender, EBT, discounts, void/rerun
+   fields already in TLOG dicts. Sales currently don't decrement QOH by design.
+5. **App source labels/aisle filter**: `AppCatalogSource(label=...)` or filter
+   by source DB could be added; dedupe preference intentionally matches bridge.
+6. **Membership / IOU / special orders**: would need new tables/UI; out of
+   current clean-room scope.

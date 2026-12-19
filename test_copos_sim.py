@@ -11,9 +11,11 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -25,6 +27,74 @@ from copos_sim_db import (
     CoPOSSim, ITEM_DB_KEYS, canonical_code, gtin_check_digit, make_gtin,
     parse_date_iso, parse_number, us_date, yn,
 )
+
+
+def _make_barcode_db(path, products):
+    """Create a barcode-inventory-shaped SQLite DB for AppCatalogSource tests."""
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE products (
+                upc TEXT PRIMARY KEY, title TEXT DEFAULT '', brand TEXT DEFAULT '',
+                manufacturer TEXT DEFAULT '', description TEXT DEFAULT '',
+                category TEXT DEFAULT '', size TEXT DEFAULT '', model TEXT DEFAULT '',
+                color TEXT DEFAULT '', image_url TEXT DEFAULT '',
+                lowest_price REAL, highest_price REAL, currency TEXT DEFAULT '',
+                serving_size TEXT DEFAULT '', allergens TEXT DEFAULT '',
+                ingredients TEXT DEFAULT '', nutriments TEXT DEFAULT '',
+                lookup_status TEXT DEFAULT 'not_found', lookup_sources TEXT DEFAULT '',
+                quantity_on_hand INTEGER DEFAULT 0, last_scanned_at TEXT DEFAULT '',
+                created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '',
+                gpc_category TEXT DEFAULT ''
+            );
+            """
+        )
+        cols = ["upc", "title", "brand", "manufacturer", "description", "category", "size",
+                "lowest_price", "highest_price", "quantity_on_hand", "lookup_status",
+                "lookup_sources", "created_at"]
+        for row in products:
+            vals = [row.get(c, "" if c not in ("lowest_price", "highest_price", "quantity_on_hand") else None)
+                    for c in cols]
+            conn.execute(
+                f"INSERT INTO products({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})", vals)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def build_app_fixture(dbs_dir):
+    """Two labeled barcode-inventory DBs with a duplicate GTIN, PLU, missing prices."""
+    os.makedirs(dbs_dir, exist_ok=True)
+    c1 = make_gtin("012000161")
+    dup = make_gtin("400123457")
+    c2 = make_gtin("400123461")
+    c3 = make_gtin("400123462")
+    chips = [
+        {"upc": c1, "title": "Coca-Cola 12 Pack Cans 12 oz", "brand": "KO", "category": "Beverages",
+         "size": "12 oz", "lowest_price": 0.0, "highest_price": 7.99, "quantity_on_hand": 1,
+         "created_at": "2026-12-15T10:00:00Z", "lookup_status": "found"},
+        {"upc": ".1001", "title": "Organic Rolled Oats", "brand": "", "category": "Bulk Foods",
+         "size": "1 lb", "lowest_price": 1.49, "highest_price": 1.49, "quantity_on_hand": 30,
+         "created_at": "2026-12-16T09:00:00Z", "lookup_status": "found"},
+        {"upc": dup, "title": "Duplicate Chips 13 oz", "brand": "Late July",
+         "category": "Chips & Snacks", "size": "13 oz", "lowest_price": 4.99, "highest_price": 5.29,
+         "quantity_on_hand": 12, "created_at": "2026-12-17T11:00:00Z", "lookup_status": "found"},
+    ]
+    dairy = [
+        {"upc": dup, "title": "OLD DUP", "brand": "", "category": "Dairy", "size": "",
+         "lowest_price": None, "highest_price": None, "quantity_on_hand": 0,
+         "created_at": "2026-12-01T00:00:00Z", "lookup_status": "not_found"},
+        {"upc": c2, "title": "Whole Milk 1 Gallon", "brand": "Horizon", "category": "Dairy",
+         "size": "1 gal", "lowest_price": None, "highest_price": 4.99, "quantity_on_hand": 5,
+         "created_at": "2026-12-14T08:00:00Z", "lookup_status": "found"},
+        {"upc": c3, "title": "Bananas", "brand": "", "category": "Produce", "size": "",
+         "lowest_price": None, "highest_price": None, "quantity_on_hand": 40,
+         "created_at": "2026-12-13T08:00:00Z", "lookup_status": "not_found"},
+    ]
+    _make_barcode_db(os.path.join(dbs_dir, "chips.db"), chips)
+    _make_barcode_db(os.path.join(dbs_dir, "dairy.db"), dairy)
+    return {"c1": c1, "dup": dup, "c2": c2, "c3": c3}
 
 
 def _item_row(**over):
@@ -567,6 +637,312 @@ class ImportExportTests(TempDBTestCase):
         self.assertEqual(res["updated"], 1)  # BULK exists in demo -> update
 
 
+class AppSourceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="copos-appsrc-")
+        self.dbs = os.path.join(self.tmp, "databases")
+        self.ids = build_app_fixture(self.dbs)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_app_source_loads_dedupes_and_maps_fields(self):
+        from copos_sources import AppCatalogSource, SourceUnavailable
+        app = AppCatalogSource(self.dbs)
+        self.assertEqual(app.kind, "app")
+        self.assertTrue(app.read_only)
+        self.assertEqual(app.item_count(), 5)
+        self.assertEqual(app.raw_product_count, 6)
+        self.assertEqual(app.category_count(), 5)
+        labels = {d["label"] for d in app.databases}
+        self.assertEqual(labels, {"Chips", "Dairy"})
+        self.assertTrue(all(not d.get("error") for d in app.databases))
+        # duplicate GTIN chooses the row with stock > 0 (Chips), not the 0-qty Dairy copy
+        dup = app.get_item(self.ids["dup"])
+        self.assertEqual(dup["source_db"], "Chips")
+        self.assertEqual(dup["description"], "Duplicate Chips 13 oz")
+        self.assertEqual(dup["brand_display"], "Late July")
+        self.assertTrue(dup["brand_code"].startswith("LATEJU"))
+        self.assertLessEqual(len(dup["brand_code"]), 6)
+        # price = lowest_price if positive, else highest_price
+        c1 = app.get_item(self.ids["c1"])
+        self.assertEqual(c1["unit_srp"], 7.99)
+        self.assertEqual(c1["qty_on_hand"], 1.0)
+        self.assertEqual(c1["item_units"], "EA")
+        self.assertEqual(c1["description"], "Coca-Cola 12 Pack Cans 12 oz")
+        c2 = app.find_item(self.ids["c2"])
+        self.assertEqual(c2["unit_srp"], 4.99)
+        self.assertEqual(c2["brand_display"], "Horizon")
+        # random-weight-style category -> LBS, missing price stays None
+        c3 = app.find_item(self.ids["c3"])
+        self.assertEqual(c3["unit_units"] if "unit_units" in c3 else c3["item_units"], "LBS")
+        self.assertEqual(c3["random_weight"], "Y")
+        self.assertIsNone(c3["unit_srp"])
+        plu = app.find_item(".1001")
+        self.assertIsNotNone(plu)
+        self.assertEqual(plu["description"], "Organic Rolled Oats")
+        self.assertEqual(plu["item_units"], "LBS")
+        self.assertEqual(plu["unit_srp"], 1.49)
+        self.assertEqual(app.find_item("1001")["code"], ".1001")  # PLU canonical alias
+        self.assertEqual(app.find_item("0" + self.ids["c1"])["code"], self.ids["c1"])
+        # categories: unique <= 8 char codes, title-case descriptions
+        cats = app.list_categories()
+        codes = [c["code"] for c in cats]
+        self.assertEqual(len(set(codes)), len(codes))
+        self.assertTrue(all(0 < len(c) <= 8 and c == c.upper() for c in codes))
+        descs = {c["description"] for c in cats}
+        self.assertTrue({"Beverages", "Bulk Foods", "Chips & Snacks", "Dairy", "Produce"} <= descs)
+        by_desc = {c["description"]: c for c in cats}
+        self.assertEqual(by_desc["Produce"]["random_weight"], "Y")
+        self.assertEqual(by_desc["Dairy"]["random_weight"], "N")
+        self.assertEqual(c3["category_code"], by_desc["Produce"]["code"])
+        self.assertGreater(app.category_int(c3["category_code"]), 0)
+        # search + counts + summary
+        self.assertEqual(app.list_items("milk")[0]["code"], self.ids["c2"])
+        self.assertIn(self.ids["dup"], {r["code"] for r in app.list_items("chips")})
+        self.assertEqual(len(app.list_items(limit=2)), 2)
+        cs = app.counts_summary("2026-12")
+        self.assertEqual(cs["rows"], 5)
+        self.assertAlmostEqual(cs["units"], 88.0)
+        self.assertEqual(app.sales_summary()["sales_count"], 0)
+        self.assertIn("read-only", app.summary_line())
+        self.assertEqual(app.get_meta("tax_rate", "x"), "7.0")
+        self.assertEqual(app.active_sale_price(c1, "2026-12-19"), (7.99, False))
+        # reload picks up a newly added product
+        conn = sqlite3.connect(os.path.join(self.dbs, "dairy.db"))
+        try:
+            c4 = make_gtin("400123469")
+            conn.execute(
+                "INSERT INTO products(upc,title,brand,category,size,lowest_price,highest_price,"
+                "quantity_on_hand,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (c4, "Reloaded Yogurt", "TestBrand", "Dairy", "6 oz", 2.50, 2.50, 3, "2026-12-18T00:00:00Z"))
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertIsNone(app.get_item(c4))
+        app.reload()
+        self.assertEqual(app.item_count(), 6)
+        self.assertEqual(app.get_item(c4)["description"], "Reloaded Yogurt")
+        # write operations are refused loudly
+        with self.assertRaises(SourceUnavailable):
+            app.register_sale([{"code": self.ids["c1"], "qty": 1}])
+        with self.assertRaises(SourceUnavailable):
+            app.save_item({"code": "x", "description": "y"})
+        with self.assertRaises(SourceUnavailable):
+            app.backup_database(os.path.join(self.tmp, "x.db"))
+
+    def test_app_source_exports_and_reports(self):
+        from copos_sources import AppCatalogSource, SourceUnavailable
+        app = AppCatalogSource(self.dbs)
+        items_text = app.export_items_text()
+        parsed = codec.parse_table_text(items_text, codec.ITEM_COLUMNS)
+        self.assertEqual(len(parsed), 5)
+        self.assertEqual({p["code"] for p in parsed},
+                         {self.ids["c1"], self.ids["dup"], self.ids["c2"], self.ids["c3"], ".1001"})
+        cats_text = app.export_categories_text()
+        self.assertEqual(len(codec.parse_category_text(cats_text)), 5)
+        pricing = codec.parse_pricing_text(app.export_pricing_text())
+        self.assertEqual(len(pricing), 4)  # Bananas has no price
+        counts = codec.parse_counts_text(app.export_counts_text("2026-12"))
+        self.assertEqual(len(counts), 5)
+        self.assertAlmostEqual(sum(c["quantity"] for c in counts), 88.0)
+        movement = codec.parse_movement_text(app.export_movement_text(today="2026-12-19"))
+        self.assertEqual(len(movement), 5)
+        with self.assertRaises(SourceUnavailable):
+            app.export_tlog_text("2026-12-19")
+        val = app.inventory_valuation_text()
+        self.assertIn("APP DATABASE VIEW", val)
+        self.assertIn("Items: 5", val)
+        self.assertIn("Items without cost", val)
+        recap = app.sales_recap_text()
+        self.assertIn("No sales transactions", recap)
+        self.assertIn("APP DATABASE", app.items_missing_cost_text())
+
+
+class EditingAndReportTests(TempDBTestCase):
+    def test_item_crud_plu_merge_delete_and_fields(self):
+        # .PLU auto-assign and duplicate/validation rules
+        res = self.sim.save_item({"code": ".PLU", "description": "First New Item",
+                                  "department": "1", "unit_cost": "1.00", "margin": "33",
+                                  "unit_srp": "1.49", "qty_on_hand": "4", "item_units": "EA"})
+        self.assertEqual(res["action"], "added")
+        self.assertEqual(res["code"], "1001")
+        self.assertIsNotNone(self.sim.get_item("1001"))
+        self.assertEqual(self.sim.get_item("1001")["item_int"], 1)
+        res2 = self.sim.save_item({"code": ".PLU", "description": "Second New Item"})
+        self.assertEqual(res2["code"], "1002")
+        with self.assertRaises(ValueError):
+            self.sim.save_item({"code": "1001", "description": "Duplicate"})
+        with self.assertRaises(ValueError):
+            self.sim.save_item({"code": "9000", "description": ""})
+        # explicit edit clears fields that are blank
+        self.sim.save_item({"code": "1001", "description": "Renamed Item", "brand_code": "",
+                            "unit_srp": "", "active": "Y"}, original_code="1001")
+        edited = self.sim.get_item("1001")
+        self.assertEqual(edited["description"], "Renamed Item")
+        self.assertIsNone(edited["unit_srp"])
+        # partial update touches only supplied fields
+        updated = self.sim.update_item_fields("1001", {"brand_code": "NEWBR", "unit_srp": "2.49"})
+        self.assertEqual(updated["brand_code"], "NEWBR")
+        self.assertEqual(updated["unit_srp"], 2.49)
+        self.assertEqual(updated["description"], "Renamed Item")
+        # rename moves item and sales references
+        self.sim.save_item({"code": "9001", "description": "Chips For Merge", "unit_srp": "3.99",
+                            "qty_on_hand": "5"})
+        self.sim.save_item({"code": "9002", "description": "Chips Target", "unit_srp": "4.49"})
+        self.sim.register_sale([{"code": "9001", "qty": 1}], sale_date="2026-12-19")
+        # delete blocked by sales history
+        with self.assertRaises(ValueError):
+            self.sim.delete_item("9001")
+        merged = self.sim.merge_items("9001", "9002")
+        self.assertEqual(merged["sales_lines_moved"], 1)
+        self.assertIsNone(self.sim.get_item("9001"))
+        self.assertIsNotNone(self.sim.get_item("9002"))
+        lines = self.sim.conn.execute(
+            "SELECT COUNT(*) FROM sales_lines WHERE item_code='9002'").fetchone()[0]
+        self.assertEqual(lines, 1)
+        # item without sales can be deleted
+        self.assertIsNotNone(self.sim.get_item("1002"))
+        self.assertTrue(self.sim.delete_item("1002"))
+        self.assertIsNone(self.sim.get_item("1002"))
+        # rename on edit moves sales references
+        self.sim.save_item({"code": "9003", "description": "Chips Target Renamed"},
+                           original_code="9002")
+        self.assertIsNone(self.sim.get_item("9002"))
+        self.assertEqual(self.sim.get_item("9003")["description"], "Chips Target Renamed")
+        n = self.sim.conn.execute("SELECT COUNT(*) FROM sales_lines WHERE item_code='9003'").fetchone()[0]
+        self.assertEqual(n, 1)
+        # find_item resolves canonical variants
+        self.assertIsNotNone(self.sim.find_item("9003"))
+        # 1002 was deleted above, so the next free PLU is 1002 again
+        self.assertEqual(self.sim.next_plu(), "1002")
+
+    def test_replace_text_categories_locations_counts(self):
+        self.sim.import_items_text(codec.write_table_text(codec.ITEM_COLUMNS, [
+            _item_row(code="800000001", description="Old CHIP Bag", pack_size="8 oz",
+                      receipt_desc="OLD CHIP BAG", category_code="GROC")]))
+        res = self.sim.replace_item_text("chip", "Crisp")
+        self.assertEqual(res["changed"], 1)
+        item = self.sim.get_item("800000001")
+        self.assertEqual(item["description"], "Old Crisp Bag")
+        self.assertEqual(item["receipt_desc"], "OLD Crisp BAG")
+        # categories CRUD
+        c = self.sim.save_category({"code": "NEWCAT", "description": "New Category",
+                                    "food_item": "Y", "random_weight": "N", "margin": "35"})
+        self.assertEqual(c["action"], "added")
+        self.assertEqual(self.sim.category_int("NEWCAT"), 1)
+        long_res = self.sim.save_category({"code": "LONGCODE123", "description": "Too long code"})
+        self.assertEqual(long_res["code"], "LONGCODE")
+        self.assertEqual(self.sim.conn.execute(
+            "SELECT COUNT(*) FROM categories WHERE code='LONGCODE'").fetchone()[0], 1)  # truncated to 8
+        with self.assertRaises(ValueError):
+            self.sim.save_category({"code": "NEWCAT", "description": "Dup"})
+        self.sim.update_item_fields("800000001", {"category_code": "NEWCAT"})
+        with self.assertRaises(ValueError):
+            self.sim.delete_category("NEWCAT")  # in use
+        renamed = self.sim.save_category({"code": "RENAMED", "description": "Renamed Cat",
+                                          "food_item": "N", "random_weight": "Y", "margin": "30"},
+                                         original_code="NEWCAT")
+        self.assertEqual(renamed["action"], "updated")
+        self.assertEqual(self.sim.get_item("800000001")["category_code"], "RENAMED")
+        self.sim.save_category({"code": "OTHER", "description": "Other Cat"})
+        moved = self.sim.merge_categories("RENAMED", "OTHER")
+        self.assertEqual(moved["items_moved"], 1)
+        self.assertEqual(self.sim.get_item("800000001")["category_code"], "OTHER")
+        self.assertIsNone(self.sim.conn.execute(
+            "SELECT 1 FROM categories WHERE code='RENAMED'").fetchone())
+        # locations
+        self.sim.save_location("1a.1", "Aisle 1 Top", "2")
+        self.sim.save_location("COOL", "Cooler", "4")
+        self.assertEqual(len(self.sim.list_locations()), 2)
+        self.sim.delete_location("1a.1")
+        self.assertEqual(len(self.sim.list_locations()), 1)
+        # periodic count sets QOH and stores snapshot
+        cnt = self.sim.record_count("800000001", "7", month="2026-12")
+        self.assertEqual(cnt["qty"], 7.0)
+        self.assertEqual(self.sim.get_item("800000001")["qty_on_hand"], 7.0)
+        self.assertEqual(self.sim.counts_summary("2026-12")["rows"], 1)
+        with self.assertRaises(ValueError):
+            self.sim.record_count("800000001", "-1")
+
+    def test_pricing_helpers_reports_backup_void(self):
+        self.assertEqual(CoPOSSim.price_from_margin(1.0, 40), 1.67)
+        self.assertEqual(CoPOSSim.price_from_margin(4.50, 33), 6.72)
+        self.assertEqual(CoPOSSim.margin_from_price(1.0, 2.0), 50.0)
+        with self.assertRaises(ValueError):
+            CoPOSSim.price_from_margin(1.0, 100)
+        seed = self.sim.seed_dirty_demo(today="2026-12-19")
+        self.assertEqual(seed["items"], 18)
+        recap = self.sim.sales_recap_text("2026-12-19", "2026-12-19")
+        self.assertIn("CoPOS SALES RECAP", recap)
+        self.assertIn("Transactions : 1", recap)
+        self.assertIn("Returns      : 1", recap)
+        self.assertIn("TENDERS (sales)", recap)
+        dept = self.sim.department_sales_text("2026-12-19", "2026-12-19")
+        self.assertIn("CoPOS DEPARTMENT SALES", dept)
+        self.assertIn("TOTAL", dept)
+        rets = self.sim.returns_report_text("2026-12-19", "2026-12-19")
+        self.assertIn("CoPOS RETURNS", rets)
+        self.assertIn("Whole Milk 1 Gallon", rets)
+        top = self.sim.top_items_report_text(limit=5, date_from="2026-11-01", date_to="2026-12-19")
+        self.assertIn("CoPOS TOP ITEMS", top)
+        self.assertIn("Coca-Cola", top)
+        val = self.sim.inventory_valuation_text()
+        self.assertIn("CoPOS INVENTORY VALUATION", val)
+        self.assertIn("Cost value", val)
+        self.assertIn("Items missing cost: 3", val)  # active items only
+        missing = self.sim.items_missing_cost_text()
+        self.assertIn("ITEMS MISSING COST", missing)
+        self.assertIn("local honey 1lb jar", missing)
+        # sale price report after assigning a sale price in a window
+        code = make_gtin("400123460")
+        self.sim.update_item_fields(code, {"sale_price": "3.99", "sale_starts": "12/18/2026",
+                                           "sale_ends": "12/24/2026"})
+        on_sale = self.sim.items_on_sale_text("2026-12-19")
+        self.assertIn("Kettle Chips Sea Salt 8 oz", on_sale)
+        self.assertIn("1 sale price(s) active", on_sale)
+        # void excludes the sale from recap
+        v = self.sim.void_sale("2026-12-19", txn_no=1)
+        self.assertEqual(v["void_flag"], "Y")
+        recap2 = self.sim.sales_recap_text("2026-12-19", "2026-12-19")
+        self.assertIn("Transactions : 0", recap2)
+        # backup produces a readable SQLite copy
+        bpath = os.path.join(self.tmp, "backup.db")
+        self.sim.backup_database(bpath)
+        self.assertTrue(os.path.isfile(bpath) and os.path.getsize(bpath) > 0)
+        bconn = sqlite3.connect(bpath)
+        try:
+            self.assertEqual(bconn.execute("SELECT COUNT(*) FROM items").fetchone()[0], 18)
+        finally:
+            bconn.close()
+
+    def test_large_dataset_import_is_linear(self):
+        n = 4000
+        rows = []
+        for i in range(n):
+            row = {k: "" for k in codec.ITEM_KEYS}
+            row.update({
+                "code": f"{i:011d}" + "0", "description": f"Bulk Item {i}", "department": "1",
+                "category_code": "GROC", "brand_code": "BR", "vendor_code": "UNFI",
+                "unit_cost": "1.00", "margin": "33", "unit_srp": "1.99", "item_units": "EA",
+                "food_item": "Y", "random_weight": "N", "ebt_eligible": "Y",
+                "discountable": "Y", "taxable": "N", "qty_on_hand": "5", "active": "Y",
+                "date_added": "12/15/2026",
+            })
+            rows.append(row)
+        text = codec.write_table_text(codec.ITEM_COLUMNS, rows, preamble=codec.item_preamble())
+        t0 = time.time()
+        res = self.sim.import_items_text(text, "ITEMS001.TXT")
+        elapsed = time.time() - t0
+        self.assertEqual(res["added"], n)
+        self.assertEqual(self.sim.item_count(), n)
+        self.assertLess(elapsed, 10.0)  # previously quadratic; now ~0.5s for 5000
+        ints = [r[0] for r in self.sim.conn.execute("SELECT item_int FROM items").fetchall()]
+        self.assertEqual(len(set(ints)), n)
+        self.assertEqual(min(ints), 1)
+        self.assertEqual(max(ints), n)
+
+
 class CliTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="copos-sim-cli-")
@@ -608,6 +984,70 @@ class CliTests(unittest.TestCase):
         self.db = os.path.join(self.tmp, "empty.db")
         p = self._run("init")
         self.assertIn("Initialised empty", p.stdout)
+
+    def test_cli_app_source_mode_and_sources(self):
+        app_dir = os.path.join(self.tmp, "databases")
+        ids = build_app_fixture(app_dir)
+        p = self._run("--source", "app", "--app-db", app_dir, "list-items", "--search", "milk")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("1 item(s):", p.stdout)
+        self.assertIn("Whole Milk 1 Gallon", p.stdout)
+        self.assertIn("src=Dairy", p.stdout)
+        p = self._run("--source", "app", "--app-db", app_dir, "list-items", "--limit", "2")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("2 item(s):", p.stdout)
+        p = self._run("--source", "app", "--app-db", app_dir, "show-item", ids["c1"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Coca-Cola 12 Pack Cans 12 oz", p.stdout)
+        self.assertIn("brand_display", p.stdout)
+        self.assertIn("source_db", p.stdout)
+        p = self._run("--source", "app", "--app-db", app_dir, "categories")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("5 categories:", p.stdout)
+        self.assertIn("Produce", p.stdout)
+        p = self._run("--source", "app", "--app-db", app_dir, "summary")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Items: 5", p.stdout)
+        self.assertIn("Source: App database (READ-ONLY)", p.stdout)
+        # export items from the app catalog view
+        out_items = os.path.join(self.tmp, "app-items.TXT")
+        p = self._run("--source", "app", "--app-db", app_dir, "export", "items", out_items)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(out_items, "r", encoding="utf-8") as fh:
+            parsed = codec.parse_table_text(fh.read(), codec.ITEM_COLUMNS)
+        self.assertEqual(len(parsed), 5)
+        # TLOG needs sales; refused cleanly in app mode
+        p = self._run("--source", "app", "--app-db", app_dir, "export", "tlog",
+                      os.path.join(self.tmp, "tx.txt"))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("Transaction log export is not available", p.stdout)
+        # writes refused in app mode
+        for args in (("sale", "foo:1"), ("return", "foo:1"), ("reset",),
+                     ("count", "foo", "1")):
+            p = self._run("--source", "app", "--app-db", app_dir, *args)
+            self.assertEqual(p.returncode, 1, (args, p.stdout, p.stderr))
+            self.assertIn("requires CoPOS database mode", p.stdout)
+        # missing app dir rejected cleanly
+        p = self._run("--source", "app", "--app-db", os.path.join(self.tmp, "nope"), "list-items")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("ERROR:", p.stdout)
+        # sources shows both sources and the active one
+        p = self._run("init")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p = self._run("--source", "app", "--app-db", app_dir, "sources")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Active source : app", p.stdout)
+        self.assertIn("CoPOS database:", p.stdout)
+        self.assertIn("App databases :", p.stdout)
+        self.assertIn("5 view items", p.stdout)
+        self.assertIn("read-only", p.stdout)
+        # reports work in app mode (catalog valuation; sales note)
+        p = self._run("--source", "app", "--app-db", app_dir, "report", "valuation")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("APP DATABASE VIEW", p.stdout)
+        p = self._run("--source", "app", "--app-db", app_dir, "report", "recap")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("No sales transactions", p.stdout)
 
     def test_cli_import_bad_file(self):
         self._run("init")
@@ -727,6 +1167,278 @@ class GuiTests(unittest.TestCase):
             app.show_main_menu()
             self._pump(app)
             self.assertEqual(app.screen, "main_menu")
+        finally:
+            app._on_close()
+
+
+    def test_gui_dual_source_switch_and_readonly(self):
+        import sim_app
+        app_dir = os.path.join(self.tmp, "databases")
+        ids = build_app_fixture(app_dir)
+        app = sim_app.SimApp(db_path=self.db_path, demo=True, today="2026-12-19",
+                             app_db_dir=app_dir)
+        try:
+            self._pump(app)
+            self.assertEqual(app.screen, "main_menu")
+            self.assertEqual(app.source_mode, "copos")
+            self.assertFalse(app.is_readonly())
+            # command-prompt navigation works (numeric path)
+            self.assertTrue(app.execute_menu_command("4.1"))
+            self._pump(app)
+            self.assertEqual(app.screen, "items")
+            self.assertEqual(len(app.refresh_items()), 18)
+            # switch to App database mode (read-only) in place
+            self.assertTrue(app.switch_source("app"))
+            self._pump(app)
+            self.assertEqual(app.source_mode, "app")
+            self.assertTrue(app.is_readonly())
+            self.assertEqual(app.screen, "items")  # current screen re-rendered in app mode
+            self.assertIn("APP DATABASE (READ-ONLY)", app.source_info.cget("text"))
+            rows = app.refresh_items("milk")
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["code"], ids["c2"])
+            rows_all = app.refresh_items("")
+            self.assertEqual(len(rows_all), 5)
+            self.assertEqual(len(app.items_tree.get_children()), 5)
+            first_vals = app.items_tree.item(app.items_tree.get_children()[0], "values")
+            self.assertEqual(first_vals[10], "Chips")  # Source DB column
+            self.assertIn("5 item(s)", app.items_count_label.cget("text"))
+            # item edit screen shows app data, Save is refused
+            app.show_item_editor(ids["c1"])
+            self._pump(app)
+            self.assertEqual(app.item_vars["description"].get(), "Coca-Cola 12 Pack Cans 12 oz")
+            self.assertEqual(app.item_vars["unit_srp"].get(), "7.99")
+            self.assertIsNone(app.save_item_form())
+            self.assertIn("READ-ONLY", app.status_var.get())
+            # categories + inventory + register adapt to app source
+            app.show_categories()
+            self._pump(app)
+            self.assertEqual(len(app.cats_tree.get_children()), 5)
+            app.show_inventory()
+            self._pump(app)
+            self.assertEqual(len(app.inv_tree.get_children()), 5)
+            app.count_code_var.set(ids["c1"])
+            app.count_qty_var.set("3")
+            self.assertIsNone(app.save_count_entry())
+            self.assertIn("READ-ONLY", app.status_var.get())
+            app.show_register()
+            self._pump(app)
+            self.assertEqual(app.screen, "register")
+            app.code_var.set(ids["c1"])
+            app.qty_var.set("1")
+            self.assertIsNone(app.ring_item())
+            self.assertIn("READ-ONLY", app.status_var.get())
+            # price check works read-only
+            pc = app.price_check()
+            self.assertIsNotNone(pc)
+            self.assertEqual(pc["price"], 7.99)
+            # exports work from app source; TLOG errors cleanly
+            app.show_export()
+            out = os.path.join(self.tmp, "app-gui-items.TXT")
+            res = app.do_export("items", out)
+            self.assertEqual(res["kind"], "items")
+            self.assertTrue(os.path.isfile(out))
+            with open(out, "r", encoding="utf-8") as fh:
+                self.assertEqual(len(codec.parse_table_text(fh.read(), codec.ITEM_COLUMNS)), 5)
+            err = app.do_export("tlog", os.path.join(self.tmp, "tx.txt"))
+            self.assertIn("error", err)
+            self.assertIn("not available", err["error"])
+            app.show_import()
+            res_imp = app.do_import_file(out)
+            self.assertIn("error", res_imp)
+            # reports work; sales report explains no sales in app mode
+            app.show_reports("valuation")
+            self._pump(app)
+            val = app.generate_report("valuation")
+            self.assertIn("APP DATABASE VIEW", val)
+            self.assertIn("APP DATABASE VIEW", app.report_text.get("1.0", "end"))
+            app.show_reports("recap")
+            self._pump(app)
+            self.assertIn("No sales transactions", app.report_text.get("1.0", "end"))
+            # switch back to CoPOS source
+            self.assertTrue(app.switch_source("copos"))
+            self._pump(app)
+            self.assertEqual(app.source_mode, "copos")
+            self.assertFalse(app.is_readonly())
+            app.show_items()
+            self._pump(app)
+            self.assertEqual(len(app.refresh_items()), 18)
+            app.show_register()
+            self._pump(app)
+            app.code_var.set(ids["c1"])
+            app.qty_var.set("1")
+            self.assertIsNotNone(app.ring_item())
+            # missing app dir refused cleanly and keeps CoPOS mode
+            bad = sim_app.SimApp(db_path=os.path.join(self.tmp, "bad.db"), demo=True,
+                                 today="2026-12-19", app_db_dir=os.path.join(self.tmp, "missing"))
+            try:
+                self._pump(bad)
+                self.assertFalse(bad.switch_source("app"))
+                self.assertEqual(bad.source_mode, "copos")
+                self.assertIn("UNAVAILABLE", bad.status_var.get())
+            finally:
+                bad._on_close()
+        finally:
+            app._on_close()
+
+    def test_gui_menus_forms_reports_and_extras(self):
+        import sim_app
+        app_dir = os.path.join(self.tmp, "databases")
+        build_app_fixture(app_dir)
+        app = sim_app.SimApp(db_path=self.db_path, demo=True, today="2026-12-19",
+                             app_db_dir=app_dir)
+        try:
+            self._pump(app)
+            # menu path navigation from the main menu prompt
+            for cmd, expected in (("4", "database_menu"), ("4.2", "categories"),
+                                  ("4.6", "locations"), ("6", "inventory_menu"),
+                                  ("6.1.2", "inventory"), ("8", "pricing_menu"),
+                                  ("8.1", "price_editor"), ("9", "system_menu"),
+                                  ("9.1", "constants"), ("10", "other_menu"),
+                                  ("10.6.1", "import"), ("10.6.2", "export"),
+                                  ("11", "help")):
+                app.show_main_menu()
+                self.assertTrue(app.execute_menu_command(cmd), cmd)
+                self.assertEqual(app.screen, expected, cmd)
+            app.show_main_menu()
+            app.execute_menu_command("3.1")
+            self.assertEqual(app.screen, "reports")
+            self.assertIn("CoPOS SALES RECAP", app._current_report)
+            # invalid menu option doesn't change screen
+            self.assertFalse(app.execute_menu_command("99.9"))
+            self.assertIn("Invalid option", app.status_var.get())
+
+            # 4.1.1 item add with .PLU auto-number, then edit rename
+            app.show_item_editor(None)
+            self._pump(app)
+            app.item_vars["code"].set(".PLU")
+            app.item_vars["description"].set("GUI Test Item")
+            app.item_vars["qty_on_hand"].set("3")
+            app.item_vars["unit_cost"].set("1.00")
+            app.item_vars["margin"].set("33")
+            app.item_vars["unit_srp"].set("1.49")
+            app.item_vars["item_units"].set("EA")
+            added = app.save_item_form()
+            self.assertEqual(added["action"], "added")
+            code = added["code"]
+            self.assertEqual(code, "1003")
+            self.assertEqual(app.screen, "items")
+            self.assertIsNotNone(app.db.get_item(code))
+            app.show_item_editor(code)
+            self._pump(app)
+            app.item_vars["description"].set("GUI Test Item Edited")
+            app.item_vars["unit_srp"].set("2.49")
+            edited = app.save_item_form()
+            self.assertEqual(edited["action"], "updated")
+            self.assertEqual(app.db.get_item(code)["description"], "GUI Test Item Edited")
+            # invalid save shows status error and stays on editor
+            app.show_item_editor(None)
+            app.item_vars["description"].set("")
+            self.assertIsNone(app.save_item_form())
+            self.assertIn("SAVE FAILED", app.status_var.get())
+            # merge screen (seed PLU .1001 has sales history; move it into our new item)
+            app.show_merge_items(".1001", code)
+            self._pump(app)
+            merged = app.merge_item_form()
+            self.assertIsNotNone(merged)
+            self.assertIsNone(app.db.get_item(".1001"))
+            self.assertIsNotNone(app.db.get_item(code))
+            # category editor
+            app.show_category_editor(None)
+            self._pump(app)
+            app.category_vars["code"].set("ZTEST")
+            app.category_vars["description"].set("Z Test Category")
+            app.category_vars["food_item"].set("Y")
+            app.category_vars["random_weight"].set("N")
+            app.category_vars["margin"].set("30")
+            cat_res = app.save_category_form()
+            self.assertEqual(cat_res["action"], "added")
+            self.assertEqual(app.screen, "categories")
+            self.assertTrue(app.delete_category_code("ZTEST", confirm=False))
+            # location save/delete
+            app.show_locations()
+            self._pump(app)
+            app.loc_code_var.set("ZLOC")
+            app.loc_desc_var.set("Zone Location")
+            app.loc_feet_var.set("3")
+            self.assertEqual(app.save_location_form()["code"], "ZLOC")
+            # count entry 6.1.2
+            app.show_inventory()
+            self._pump(app)
+            app.count_code_var.set("012000161001")
+            app.count_qty_var.set("7")
+            app.count_month_var.set("2026-12")
+            cnt = app.save_count_entry()
+            self.assertEqual(cnt["qty"], 7.0)
+            self.assertEqual(app.db.get_item("012000161001")["qty_on_hand"], 7.0)
+            self.assertEqual(app.db.counts_summary("2026-12")["rows"], 1)
+            # price editor + calculator buttons
+            app.show_price_editor("012000161001")
+            self._pump(app)
+            self.assertEqual(app._price_code, "012000161001")
+            app.price_cost_var.set("4.00")
+            app.price_margin_var.set("50")
+            self.assertEqual(app.calc_srp_from_margin(), 8.0)
+            self.assertEqual(app.price_srp_var.get(), "8.00")
+            app.price_cost_var.set("4.00")
+            app.price_srp_var.set("8.00")
+            self.assertEqual(app.calc_margin_from_price(), 50.0)
+            app.price_sale_var.set("6.00")
+            app.price_sale_starts_var.set("12/18/2026")
+            app.price_sale_ends_var.set("12/24/2026")
+            saved = app.save_price_form()
+            self.assertEqual(saved["unit_srp"], 8.0)
+            self.assertEqual(saved["unit_cost"], 4.0)
+            self.assertEqual(saved["margin"], 50.0)
+            self.assertEqual(saved["sale_price"], 6.0)
+            self.assertEqual(saved["sale_starts"], "2026-12-18")
+            # replace text
+            app.show_replace_text()
+            app.replace_search_var.set("Coca")
+            app.replace_with_var.set("Cola")
+            rres = app.replace_text_form()
+            self.assertGreaterEqual(rres["changed"], 1)
+            self.assertIn("Cola", app.db.get_item("012000161001")["description"])
+            # reports screen buttons and generators
+            app.show_reports("recap", "2026-12-19", "2026-12-19")
+            self._pump(app)
+            for kind in ("recap", "dept", "movement", "returns", "top", "valuation",
+                         "missing-cost", "on-sale"):
+                text = app.generate_report(kind, "2026-12-19", "2026-12-19")
+                self.assertGreater(len(text), 10, kind)
+                self.assertEqual(app.report_text.get("1.0", "end").strip(), text.strip())
+            # constants + backup
+            app.show_constants()
+            self._pump(app)
+            app.const_vars["store_name"].set("Test Store")
+            app.const_vars["tax_rate"].set("8.0")
+            app.const_vars["member_discount_rate"].set("12.0")
+            saved_c = app.save_constants_form()
+            self.assertEqual(saved_c["tax_rate"], 8.0)
+            self.assertEqual(app.db.get_meta("store_name"), "Test Store")
+            bpath = os.path.join(self.tmp, "gui-backup.db")
+            self.assertEqual(app.backup_database(bpath), os.path.abspath(bpath))
+            self.assertTrue(os.path.isfile(bpath))
+            # margin calculator
+            app.show_calculator()
+            self._pump(app)
+            app.calc_cost_var.set("1.00")
+            app.calc_price_var.set("2.00")
+            calc = app.calculate_margin()
+            self.assertAlmostEqual(calc["margin"], 50.0, places=2)
+            self.assertAlmostEqual(calc["markup"], 100.0, places=2)
+            # register extras: return, void, price check
+            app.show_register()
+            self._pump(app)
+            app.code_var.set("012000161001")
+            app.qty_var.set("1")
+            app.ring_item()
+            ret = app.tender_return()
+            self.assertIsNotNone(ret)
+            self.assertEqual(ret["txn_type"], "R")
+            app.code_var.set("012000161001")
+            pc = app.price_check()
+            self.assertIsNotNone(pc)
         finally:
             app._on_close()
 
