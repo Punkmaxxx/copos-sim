@@ -44,7 +44,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
   editor, store constants, counts, exports, TXT/ITMCAT/XLSX imports and source
   switching. Web limits: no TLOG/movement/location/sale-file import, no merge
   or backup download, single tax rate, no local SQLite. Web tests: `npm test`
-  49/49 in `spoilage-tracker/web` (includes `tests/copos.test.mjs` and a
+  52/52 in `spoilage-tracker/web` (includes `tests/copos.test.mjs` and a
   synthetic `.xlsx` fixture); desktop tests unchanged at 38. See
   `spoilage-tracker/web/README.md` → "CoPOS area".
 - CoPOS 4.1 `.xlsx` Item Database spreadsheet import is supported (`copos_xlsx.py`
