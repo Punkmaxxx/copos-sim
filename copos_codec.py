@@ -740,6 +740,11 @@ FILENAME_PATTERNS = [
 def detect_kind(path: str) -> str:
     """Best-effort classification of a CoPOS-style file."""
     base = os.path.basename(path)
+    low = base.lower()
+    if low.endswith(".xlsx") or low.endswith(".xlsm"):
+        return "xlsx_items"
+    if low.endswith(".xls"):
+        return "xls_items"
     for pattern, kind in FILENAME_PATTERNS:
         if pattern.match(base):
             return kind

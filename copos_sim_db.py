@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sqlite3
+import zipfile
 from typing import Iterable
 
 import copos_codec as codec
@@ -104,6 +105,11 @@ def parse_number(value):
     except ValueError:
         return None
     return -v if neg else v
+
+
+def flag_yes(value) -> bool:
+    """CoPOS flags: Y/N plus tax class suffixes such as Y1/Y2/Y3."""
+    return str("" if value is None else value).strip().upper().startswith("Y")
 
 
 def yn(value, default: str = "N") -> str:
@@ -416,8 +422,19 @@ class CoPOSSim:
                     out[k] = int(str(v).strip()) if str(v).strip() else None
                 except ValueError:
                     out[k] = None
+            elif k == "taxable":
+                s = "" if v is None else str(v).strip()
+                up = s.upper()
+                if up == "Y":
+                    out[k] = "Y"
+                elif up == "N":
+                    out[k] = "N"
+                elif re.fullmatch(r"Y\d+", up):
+                    out[k] = up  # CoPOS tax class code (Y1/Y2/Y3) — preserved
+                else:
+                    out[k] = yn(s, "") if s else ""
             elif k in ("food_item", "random_weight", "ebt_eligible", "discountable",
-                       "taxable", "shelf_tags", "hotlist", "out_of_stock", "age_minimum",
+                       "shelf_tags", "hotlist", "out_of_stock", "age_minimum",
                        "active", "sale_members_only", "sale_with_member_disc",
                        "member_sale_with_disc"):
                 s = "" if v is None else str(v).strip()
@@ -656,9 +673,133 @@ class CoPOSSim:
             self.log_import("counts", source, res)
         return res
 
+    def import_items_xlsx(self, path: str, source: str = "") -> dict:
+        """Import a CoPOS 4.1 Item Database .xlsx spreadsheet export.
+
+        Unlike template imports (blank cells = leave alone), a spreadsheet
+        export is a full snapshot of the item database, so blank cells are
+        applied as blanks/NULLs. Excel serial dates are converted to ISO and
+        dirty store values (taxable Y1/Y2/Y3, random_weight anomalies, etc.)
+        are preserved as exported. Categories found in ``Item Category Code``
+        are created when missing (descriptions are not in this export, so they
+        start blank for later editing).
+        """
+        from copos_xlsx import iter_copos_item_xlsx
+        base = os.path.basename(path)
+        meta: dict = {}
+        ts = now_iso()
+        added = updated = skipped = 0
+        errors: list[str] = []
+        cat_added = 0
+        parsed = 0
+        existing_codes = {r[0] for r in self.conn.execute("SELECT code FROM items").fetchall()}
+        used_ints = set()
+        for r in self.conn.execute(
+                "SELECT item_int FROM items WHERE item_int IS NOT NULL AND item_int != ''").fetchall():
+            try:
+                used_ints.add(int(float(r[0])))
+            except (TypeError, ValueError):
+                pass
+        next_int = self._next_item_int()
+        existing_cats = {r[0] for r in self.conn.execute("SELECT code FROM categories").fetchall()}
+        next_cat_int = self._next_category_int()
+        seen_in_file: set[str] = set()
+        try:
+            for rec in iter_copos_item_xlsx(path, meta):
+                parsed += 1
+                code = (rec.get("code") or "").strip()
+                desc = (rec.get("description") or "").strip()
+                if not code or not desc:
+                    skipped += 1
+                    errors.append(f"row {parsed}: missing item code or description (skipped)")
+                    continue
+                if code in seen_in_file:
+                    skipped += 1
+                    errors.append(f"row {parsed}: duplicate code {code} in workbook (skipped)")
+                    continue
+                seen_in_file.add(code)
+                if code in existing_codes:
+                    updates = {k: rec[k] for k in ITEM_DB_KEYS if k in rec}
+                    updates["description"] = desc
+                    if "active" in updates and updates["active"] in ("", None):
+                        updates["active"] = ITEM_DEFAULTS["active"]
+                    if updates:
+                        sets = ", ".join(f"{k}=?" for k in updates)
+                        self.conn.execute(
+                            f"UPDATE items SET {sets}, updated_at=? WHERE code=?",
+                            list(updates.values()) + [ts, code])
+                        updated += 1
+                        if "item_int" in updates and updates["item_int"] not in (None, ""):
+                            try:
+                                used_ints.add(int(updates["item_int"]))
+                            except (TypeError, ValueError):
+                                pass
+                else:
+                    vals = {}
+                    for k in ITEM_DB_KEYS:
+                        if k in rec:
+                            vals[k] = rec[k]
+                        elif k in ITEM_DEFAULTS:
+                            vals[k] = ITEM_DEFAULTS[k]
+                        else:
+                            vals[k] = None if k in NUMERIC_ITEM_FIELDS else ""
+                    vals["description"] = desc
+                    if vals.get("active") in ("", None):
+                        vals["active"] = ITEM_DEFAULTS["active"]
+                    it_int = rec.get("item_int")
+                    if isinstance(it_int, int) and it_int not in used_ints:
+                        vals["item_int"] = it_int
+                        used_ints.add(it_int)
+                    else:
+                        while next_int in used_ints:
+                            next_int += 1
+                        vals["item_int"] = next_int
+                        used_ints.add(next_int)
+                        next_int += 1
+                    cols = ["code"] + list(ITEM_DB_KEYS) + ["created_at", "updated_at"]
+                    data = [code] + [vals.get(k) for k in ITEM_DB_KEYS] + [ts, ts]
+                    self.conn.execute(
+                        f"INSERT INTO items({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})",
+                        data)
+                    existing_codes.add(code)
+                    added += 1
+                cat = (rec.get("category_code") or "").strip()
+                if cat and cat not in existing_cats:
+                    existing_cats.add(cat)
+                    self.conn.execute(
+                        """INSERT INTO categories(code, description, food_item, random_weight,
+                           margin, category_int, updated_at) VALUES(?,?,?,?,?,?,?)""",
+                        (cat, "", "Y", "N", None, next_cat_int, ts))
+                    next_cat_int += 1
+                    cat_added += 1
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        res = {
+            "kind": "xlsx_items", "parsed": parsed, "added": added, "updated": updated,
+            "skipped": skipped, "categories_added": cat_added, "errors": errors,
+            "sheet": meta.get("sheet", ""), "preamble": meta.get("preamble", []),
+            "ignored_headers": meta.get("ignored_headers", []),
+            "extra_headers": meta.get("extra_headers", []),
+        }
+        if source:
+            self.log_import("xlsx_items", source,
+                            {k: v for k, v in res.items() if k != "preamble"})
+        return res
+
     def import_file(self, path: str) -> dict:
         """Detect the CoPOS kind by filename/content and import it."""
         base = os.path.basename(path)
+        low = base.lower()
+        if low.endswith(".xlsx") or low.endswith(".xlsm"):
+            try:
+                return self.import_items_xlsx(path, base)
+            except (ValueError, zipfile.BadZipFile, OSError) as exc:
+                return {"kind": "xlsx_items", "error": str(exc)}
+        if low.endswith(".xls"):
+            return {"kind": "xlsx_items",
+                    "error": f"legacy .xls not supported; save {base} as .xlsx"}
         kind = codec.detect_kind(path)
         text = codec._read_text(path)
         if kind == "categories":
@@ -985,7 +1126,7 @@ class CoPOSSim:
             if (member_no and apply_member_discount and member_rate > 0
                     and (item["discountable"] or "").upper() == "Y"):
                 discount = round(ext * member_rate, 2)
-            taxable = (item["taxable"] or "").upper() == "Y"
+            taxable = flag_yes(item["taxable"])
             tax = round((ext - discount) * tax_rate, 2) if taxable else 0.0
             cost = float(item["unit_cost"] or 0.0)
             cogs = round(cost * pl["qty"], 2)
@@ -1076,7 +1217,7 @@ class CoPOSSim:
             if price <= 0:
                 raise ValueError(f"item {item['code']} has no return price")
             ext = round(price * qty, 2)
-            tax = round(ext * tax_rate, 2) if (item["taxable"] or "").upper() == "Y" else 0.0
+            tax = round(ext * tax_rate, 2) if flag_yes(item["taxable"]) else 0.0
             cogs = round(float(item["unit_cost"] or 0.0) * qty, 2)
             line_no += 1
             computed.append((line_no, item, qty, price, ext, tax, cogs))

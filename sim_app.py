@@ -838,13 +838,13 @@ class SimApp(tk.Tk):
             price, ext, used_sale = self._line_preview(item, entry["qty"])
             d = round(ext * mrate, 2) if (member and mrate > 0 and
                                          (_row_val(item, "discountable") or "").upper() == "Y") else 0.0
-            t = round((ext - d) * trate, 2) if (_row_val(item, "taxable") or "").upper() == "Y" else 0.0
+            t = round((ext - d) * trate, 2) if (str(_row_val(item, "taxable") or "").strip().upper().startswith("Y")) else 0.0
             gross += ext
             disc += d
             tax += t
             total += ext - d + t
             desc = _row_val(item, "description")
-            tax_s = "Y" if (_row_val(item, "taxable") or "").upper() == "Y" else "N"
+            tax_s = "Y" if str(_row_val(item, "taxable") or "").strip().upper().startswith("Y") else "N"
             self.sale_list.insert(
                 "end",
                 f"{i:>4}  {desc[:32]:<32}  {tax_s}  {price:>7.2f} {entry['qty']:>5g} {ext:>9.2f}"
@@ -1805,25 +1805,31 @@ class SimApp(tk.Tk):
         self._clear()
         self._set_header("10.6.1", "File Import")
         tk.Label(self.content,
-                 text="Import CoPOS generic exports / templates. Your file is auto-detected; existing item codes are "
-                      "updated, blank cells leave existing values alone. Large files import inside one transaction.",
+                 text="Import CoPOS generic exports / templates or a CoPOS 4.1 Item Database .xlsx spreadsheet. "
+                      "Your file is auto-detected; template imports update non-blank cells, while an XLSX export is "
+                      "a full snapshot (blank cells applied, Excel dates converted, dirty tax/flag codes preserved). "
+                      "Large files import inside one transaction.",
                  bg=BG, fg=FG_DIM, font=(self.mono, 10), justify="left", anchor="w", wraplength=1080).pack(
             fill="x", pady=(0, 8))
         if self.is_readonly():
             self._note("APP DATABASE (READ-ONLY) — importing is disabled. Switch to CoPOS database mode.", fg=WARN)
         row = tk.Frame(self.content, bg=BG)
         row.pack(fill="x")
+        row.columnconfigure(0, weight=1)
+        row.columnconfigure(1, weight=1)
         choices = [
-            ("Item Categories (ITMCAT.TXT)…", "categories"),
+            ("Item DB Export (XLSX)…", "xlsx"),
+            ("Categories (ITMCAT.TXT)…", "categories"),
             ("Items (ITEMS###.TXT)…", "items"),
-            ("Inventory Count (INYYYYMM.TXT)…", "counts"),
-            ("In-Store Location File…", "location"),
+            ("Counts (INYYYYMM.TXT)…", "counts"),
+            ("In-Store Locations file…", "location"),
             ("Auto-detect any file…", None),
         ]
         state = "disabled" if self.is_readonly() else "normal"
-        for text, kind in choices:
-            self._button(row, text, lambda k=kind: self._import_clicked(k), size=9, state=state).pack(
-                side="left", padx=(0, 5))
+        for i, (text, kind) in enumerate(choices):
+            self._button(row, text, lambda k=kind: self._import_clicked(k), size=9,
+                         state=state, anchor="w").grid(
+                row=i // 2, column=i % 2, sticky="we", padx=(0, 6), pady=2)
         self.import_log = tk.Text(self.content, height=12, bg=BG, fg=FG, relief="flat",
                                   highlightthickness=0, font=(self.mono, 9), state="disabled",
                                   wrap="word", padx=6, pady=4)
@@ -1846,11 +1852,15 @@ class SimApp(tk.Tk):
             return None
         initial = {"categories": "ITMCAT.TXT", "items": "ITEMS001.TXT",
                    "counts": f"IN{_dt.date.today().strftime('%Y%m')}.TXT",
-                   "pricing": "IPTMP001.TXT", "sale_file": "SA000001.TXT"}.get(kind or "", "")
-        path = filedialog.askopenfilename(title="Choose a CoPOS file to import",
-                                          filetypes=[("CoPOS text files", "*.TXT *.txt *.tsv"),
-                                                     ("All files", "*")],
-                                          initialfile=initial or None)
+                   "pricing": "IPTMP001.TXT", "sale_file": "SA000001.TXT",
+                   "xlsx": ""}.get(kind or "", "")
+        path = filedialog.askopenfilename(
+            title="Choose a CoPOS file to import",
+            filetypes=[("CoPOS exports (XLSX, TXT, TSV)", "*.XLSX *.xlsx *.xlsm *.TXT *.txt *.tsv"),
+                       ("Excel workbook", "*.XLSX *.xlsx *.xlsm"),
+                       ("CoPOS text files", "*.TXT *.txt *.tsv"),
+                       ("All files", "*")],
+            initialfile=initial or None)
         if not path:
             return None
         try:

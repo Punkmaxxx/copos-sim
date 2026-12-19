@@ -28,9 +28,16 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 
 - Working tree on `main`, docs current with a concise **Features** list in
   `README.md` and architecture/verification here.
-- Tests: `test_copos_sim.py` **33 tests pass** (4 GUI/display skips headless;
+- Tests: `test_copos_sim.py` **37 tests pass** (4 GUI/display skips headless;
   use `xvfb-run` for GUI tests). Companion `copos-bridge` **29 tests pass** and
   integration test **1 pass**.
+- CoPOS 4.1 `.xlsx` Item Database spreadsheet import is supported (`copos_xlsx.py`
+  + `CoPOSSim.import_items_xlsx`, auto-detected by `import_file`, CLI `import`
+  and GUI 10.6.1). The local default `copos-sim.db` was rebuilt from
+  `databasedec2026.xlsx` (Dec 15 2026 export): **18,511 items, 148 categories,
+  5.9 MB**, imported in ~5.2 s; the demo DB (18 items) is preserved at
+  `backups/copos-sim-demo-before-dec2026.db`. Raw `.xlsx`/`.db` files are
+  git-ignored.
 - App database mode reads both current barcode-inventory schema
   (`vendor`/`srp`/`cost`/`shelf_stock`/`back_stock`) and legacy rows
   (`manufacturer`/`lowest_price`/`highest_price`). Unit SRP uses positive
@@ -45,7 +52,8 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 sim_app.py (Tk blue-screen GUI) ──┐
                                   ├─► active source (self.db)
 copos_sim_cli.py (argparse CLI) ──┘     ├─ CoPOSSim (copos_sim_db.py, read/write)
-test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (TSV/TLOG codecs)
+test_copos_sim.py (unittest) ─────       │      ├ copos_codec.py (TSV/TLOG codecs)
+                                         │      └ copos_xlsx.py (CoPOS 4.1 XLSX reader)
                                          └─ AppCatalogSource (copos_sources.py, read-only)
                                                 └ reads barcode-inventory databases/*.db
 ```
@@ -74,6 +82,30 @@ test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (
   items get defaults; `old_code` renames with collision check; categories code
   ≤8/desc ≤30; pricing matches exact then canonical; sale file matches code or
   vendor SKU; counts set absolute QOH + snapshot.
+- **CoPOS 4.1 Item Database XLSX import** (`copos_xlsx.py` +
+  `import_items_xlsx`): single sheet, preamble rows (Source/Created On)
+  collected and skipped, header row auto-detected by `UPC/PLU` + `Description`,
+  77 headers mapped via normalized alias table (`HEADER_MAP`: 74 item keys
+  incl. legacy template labels plus extras `WIC Status`, `Country of Origin`,
+  `Inactive`; unknown columns reported as `ignored_headers`). Rows stream via
+  `ET.iterparse` from the sheet XML + shared strings; import is one transaction.
+  `import_file` dispatches `.xlsx`/`.xlsm` to `import_items_xlsx` (catches
+  bad zip/header → `{"kind":"xlsx_items","error":...}`), refuses legacy `.xls`;
+  `detect_kind` returns `xlsx_items`/`xls_items` by extension. Full-snapshot
+  semantics: blanks stored as `""`/NULL (unlike template imports). Normalization:
+  leading `'` stripped only for code/vendor_sku/alt_code/location (product
+  names like `'NDUJA` keep it); Excel serials (1900 system, 20000..90000) in
+  date columns → ISO via `excel_date_to_iso`; whitespace collapsed/trimmed;
+  `Inactive` only fallback for blank `Active`. Dirty values preserved:
+  `taxable` `Y1/Y2/Y3` (also handled by `_coerce_item` via `Y\d+` and
+  `flag_yes()` in register/return/GUI tax), `random_weight` `UNFI`, blank
+  shelf tags; blank QOH stays NULL. Item Int# preserved when unused, otherwise
+  next available; duplicate workbook codes skipped with error. Non-empty
+  `Item Category Code` values created in `categories` if absent (description
+  blank — the item export carries no category descriptions). Re-import updates
+  existing rows, adds 0. Real Dec-2026 export: 18,511 parsed/added, 148
+  categories, 0 skipped/errors, ~5.2 s; item_int preserved 1..18767; categories
+  descriptions blank; extra columns all blank.
 - **Large dataset import**: `import_items_text` now computes
   `next_int = self._next_item_int()` once and increments per inserted item
   (previously called`_next_item_int()` per row = quadratic). Measured 5,000
@@ -165,9 +197,17 @@ test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (
 ## Verification status
 
 - `xvfb-run -a -s "-screen 0 1280x800x24" python3 -W error::ResourceWarning -m unittest
-  test_copos_sim -v` → **33 tests pass** (4 display/GUI skips headless):
+  test_copos_sim -v` → **37 tests pass** (4 display/GUI skips headless):
   - codec/TLOG/detection, dirty seed, lookups, sales math/window/returns/
     errors, imports/exports/movement, CLI flow (existing)
+  - **XlsxImportTests**: synthetic CoPOS-style workbook writer (77 real headers
+    + Mystery Column), shared strings/numeric cells; header map covers all item
+    keys + extras; parse/prep/import; apostrophe rules; Excel serial dates;
+    blank QOH/shelf-tags; dirty taxable Y1/Y2/Y3 + UNFI random_weight; Inactive
+    fallback; categories created blank; item_int preserved/next; register tax
+    for Y2/Y3; export preserves Y2; idempotent re-import; broken/legacy files;
+    bad-header rejection; CLI import/detect/list/summary; GUI import log/items/
+    categories/inventory/price-editor — 4 tests
   - AppCatalogSource mapping/dedupe/search/counts/reload/read-only guards/
     exports/reports (new), including current-schema `vendor`/`srp`/`cost`
     fields with legacy fallback
@@ -184,12 +224,18 @@ test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (
   `test_integration_copos_sim` **1 test passes** with this repo.
 - Screenshots under Xvfb inspected with vision: main menu, item database,
   register sale, item editor, app-mode items (read-only banner + Source DB
-  column visible), reports. Layout: no clipped/overlapping widgets; blue/white
+  column visible), reports. Real imported data verified in GUI: Items shows
+  `18511 item(s) found (showing first 3000) / 18511 total`, source metadata
+  `items: 18511 · categories: 148`, real rows (`0 21/25 FROZEN SHRIMP`,
+  negative QOH red); render ~0.9 s. File Import screen buttons were retuned to
+  a 2-column × 3-row grid after a 6th button clipped off-screen (verified all
+  six fully visible). Register on imported item `0` works ($18.99 + 7% tax =
+  $20.32; `Y2` taxable). Layout: no clipped/overlapping widgets; blue/white
   palette matches public CoPOS screenshots; `X` in captures is X cursor. Item
   editor two-column form fits comfortably. Minor visual tradeoff: source bar
   metadata may truncate very long app paths (shortened with relative path +
-  `…` trim); `ReadOnly` item footer was updated to avoid "double-click to edit"
-  wording.
+  `…` trim); table cells truncate long descriptions/brands as designed;
+  `ReadOnly` item footer was updated to avoid "double-click to edit" wording.
 
 ## Pitfalls / lessons
 
@@ -227,6 +273,24 @@ test_copos_sim.py (unittest) ─────       │      └ copos_codec.py (
 - **Large import**: only `_next_item_int()` per row was quadratic; fixed by
   caching. Keep batch imports in one transaction; don't add per-row commits.
   GUI caps table render at 3000 rows (`MAX_TABLE_ROWS`).
+- **XLSX import pitfalls**: Excel serial dates use the 1900 system epoch
+  `1899-12-30` (guard range 20000..90000 so code-like numbers aren't mistaken
+  for dates; date columns are explicit in `DATE_ITEM_FIELDS`). Strip leading
+  apostrophes ONLY on code-like fields — descriptions legitimately start with
+  apostrophe (`'NDUJA`). Do not run XLSX rows through `_coerce_item()`-based
+  template import: blanks must be applied (snapshot) and dirty flags preserved;
+  `import_items_xlsx` writes typed raw values directly. `Taxable` values
+  Y1/Y2/Y3 are preserved raw; any flag starting with Y is treated as taxable
+  (`flag_yes`), and `_coerce_item` preserves `Y\d+` so editing/saving an
+  imported item doesn't wipe its tax class. `Random Wt` values like `UNFI` and
+  blank `Shelf Tags` / NULL `QOH` are deliberate; do not default them. Item
+  Int# may exceed visible item count (gaps from deleted items) — preserve it
+  and compute next via MAX; update existing keeps imported int. Categories in
+  the item export have codes only (descriptions blank). Extra 2026 columns
+  WIC Status/Country of Origin are ignored/reported (blank in data). Raw `.xlsx`
+  exports are git-ignored; tests generate a synthetic workbook with
+  `build_copos_xlsx()` rather than committing real store data. When adding GUI
+  import buttons keep them in a grid — six in one row clipped `Auto-detect`.
 - **App report methods must always exist** on both sources (GUI report screen
   calls them in app mode and expects explanatory text for sales reports).
 - **App source `get_meta`/`active_sale_price`** are shims so register price

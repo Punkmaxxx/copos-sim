@@ -11,6 +11,7 @@ Examples
     python3 copos_sim_cli.py --db /tmp/copos.db init --demo
     python3 copos_sim_cli.py --db /tmp/copos.db list-items --search chips
     python3 copos_sim_cli.py --db /tmp/copos.db import /path/to/ITEMS001.TXT
+    python3 copos_sim_cli.py --db /tmp/copos.db import /path/to/databasedec2026.xlsx
     python3 copos_sim_cli.py --db /tmp/copos.db export items /tmp/out/ITEMS001.TXT
     python3 copos_sim_cli.py --db /tmp/copos.db sale 012000161155:1 400123460001:2
     python3 copos_sim_cli.py --db /tmp/copos.db export tlog /tmp/out/tx122626.txt
@@ -382,7 +383,7 @@ def main(argv=None) -> int:
     common(sp)
     sp.set_defaults(func=cmd_reset)
 
-    sp = sub.add_parser("import", help="import CoPOS files by detected kind")
+    sp = sub.add_parser("import", help="import CoPOS files by detected kind (TXT/TSV or Item Database .xlsx)")
     common(sp)
     sp.add_argument("files", nargs="+")
     sp.set_defaults(func=cmd_import)

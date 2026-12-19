@@ -17,6 +17,8 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
+from xml.sax.saxutils import escape as _xml_escape
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -95,6 +97,144 @@ def build_app_fixture(dbs_dir):
     _make_barcode_db(os.path.join(dbs_dir, "chips.db"), chips)
     _make_barcode_db(os.path.join(dbs_dir, "dairy.db"), dairy)
     return {"c1": c1, "dup": dup, "c2": c2, "c3": c3}
+
+
+XLSX_ITEM_HEADERS = [
+    "UPC/PLU", "Description", "Department #", "Item Category Code", "Brand Code", "Vendor Code",
+    "Vendor# (SKU)", "Unit Cost", "Margin", "Unit SRP", "Case Cost", "Case SRP", "Qty/Case",
+    "Break Pack", "Single Item Price", "Member Only Price", "Pack Size", "Item Units",
+    "Food Flag (Y/N)", "Random Wt Flag (Y/N)", "EBT Eligible (Y/N)", "Discountable Flag (Y/N)",
+    "Taxable (Y/N)", "Shelf Tags (Y/N)", "Receipt Desc", "Location", "Hotlisted (Y/N)",
+    "Attached Bottle Deposit", "Def Tare Wt", "Def #Expiration Days", "Keyword #1", "Keyword #2",
+    "Keyword #3", "Keyword #4", "Keyword #5", "Keyword #6", "Keyword #7", "Shelf Tag Status",
+    "Local (Y/N)", "Regional (Y/N)", "Organic (Y/N)", "Free Range (Y/N)", "Fair Trade (Y/N)",
+    "P6 Cooperative Principles (Y/N)", "Independent", "Non-GMO", "Basics", "Custom Green Field",
+    "Qty Received", "Sale Unit Price", "Sale Unit Cost", "Date Sale Starts", "Date Sale Ends",
+    "Use Sale Price w/ Member Discounts (Y/N)", "Restricted to Members Only (Y/N)",
+    "Flyer Type", "Member Only Sale Unit Price", "Date Member Only Sale Starts",
+    "Date Member Only Sale Ends", "Use M/O Sale Price w/ Member Discounts (Y/N)",
+    "Inventory, QOH", "Inventory, Reorder Level", "Inventory, Ideal Level", "Out of Stock",
+    "Minimum Age (Y/N)", "Active (Y/N)", "Date Added", "Date Last Sold",
+    "Net Sales Last 6 Completed Mos", "Alternate Item Code", "Signage Text", "Old Item Code",
+    "Item Int#", "Allergen String", "WIC Status", "Country of Origin", "Inactive",
+]
+
+
+def _xlsx_col_letter(index: int) -> str:
+    s = ""
+    n = index + 1
+    while n:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def build_copos_xlsx(path, rows):
+    """Write a minimal CoPOS-like .xlsx workbook (shared strings + numeric cells)."""
+    shared = []
+    shared_idx = {}
+
+    def sid(text):
+        if text not in shared_idx:
+            shared_idx[text] = len(shared)
+            shared.append(text)
+        return shared_idx[text]
+
+    sheet_rows = []
+    for ri, row in enumerate(rows, 1):
+        cells = []
+        for ci, val in enumerate(row):
+            if val is None or val == "":
+                continue
+            ref = f"{_xlsx_col_letter(ci)}{ri}"
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                cells.append(f'<c r="{ref}"><v>{val}</v></c>')
+            else:
+                cells.append(f'<c r="{ref}" t="s"><v>{sid(str(val))}</v></c>')
+        sheet_rows.append(f'<row r="{ri}">{"".join(cells)}</row>')
+    sst = "".join(f"<si><t>{_xml_escape(s)}</t></si>" for s in shared)
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    relns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                   '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                   '<Default Extension="xml" ContentType="application/xml"/>'
+                   '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+                   '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+                   '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>'
+                   '</Types>')
+        z.writestr("_rels/.rels",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+                   '</Relationships>')
+        z.writestr("xl/workbook.xml",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   f'<workbook xmlns="{ns}" xmlns:r="{relns}"><sheets>'
+                   '<sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+                   '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>'
+                   '</Relationships>')
+        z.writestr("xl/sharedStrings.xml",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   f'<sst xmlns="{ns}" count="{len(shared)}" uniqueCount="{len(shared)}">{sst}</sst>')
+        z.writestr("xl/worksheets/sheet1.xml",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   f'<worksheet xmlns="{ns}"><sheetData>{"".join(sheet_rows)}</sheetData></worksheet>')
+
+
+def _xlsx_row(overrides):
+    headers = XLSX_ITEM_HEADERS + ["Mystery Column"]
+    row = {h: "" for h in headers}
+    row.update(overrides)
+    return [row[h] for h in headers]
+
+
+def build_xlsx_fixture(path):
+    row1 = _xlsx_row({
+        "UPC/PLU": "'012000161001", "Description": "Test XLSX Item One", "Department #": "1",
+        "Item Category Code": "BEV", "Brand Code": "KO", "Vendor Code": "UNFI",
+        "Vendor# (SKU)": "'00310082", "Unit Cost": 4.5, "Margin": "33.33", "Unit SRP": 7.99,
+        "Case Cost": "24", "Case SRP": "39.95", "Qty/Case": "12", "Pack Size": "12 oz",
+        "Item Units": "EA", "Food Flag (Y/N)": "Y", "Random Wt Flag (Y/N)": "N",
+        "EBT Eligible (Y/N)": "Y", "Discountable Flag (Y/N)": "Y", "Taxable (Y/N)": "Y2",
+        "Shelf Tags (Y/N)": "Y", "Receipt Desc": "TEST RECEIPT", "Location": "'13051",
+        "Hotlisted (Y/N)": "N", "Keyword #1": "k1", "Shelf Tag Status": "YYNNNNNN",
+        "Local (Y/N)": "Y", "Regional (Y/N)": " ", "Organic (Y/N)": " ", "Basics": "Y",
+        "Sale Unit Price": "5.99", "Sale Unit Cost": "3.5", "Date Sale Starts": 46340,
+        "Date Sale Ends": 46385, "Use Sale Price w/ Member Discounts (Y/N)": "Y",
+        "Flyer Type": "COD", "Inventory, QOH": "", "Active (Y/N)": "Y",
+        "Date Added": 45169, "Date Last Sold": 46274, "Net Sales Last 6 Completed Mos": 10,
+        "Alternate Item Code": "'026938626600", "Item Int#": 9539, "Allergen String": " Y ",
+        "Inactive": "N",
+    })
+    row2 = _xlsx_row({
+        "UPC/PLU": "'379", "Description": "NUT MIX DLX SALTED", "Department #": "2",
+        "Item Category Code": "PROD", "Unit Cost": "1.84", "Unit SRP": "3.19",
+        "Item Units": "LBS", "Random Wt Flag (Y/N)": "Y", "Food Flag (Y/N)": "Y",
+        "Taxable (Y/N)": "N", "Shelf Tags (Y/N)": "", "Active (Y/N)": "N", "Inactive": "Y",
+        "Inventory, QOH": "-2", "Date Added": 45027, "Date Last Sold": "", "Item Int#": 12,
+    })
+    row3 = _xlsx_row({
+        "UPC/PLU": "ABC123", "Description": "'NDUJA", "Receipt Desc": "'NDUJA",
+        "Department #": "15", "Taxable (Y/N)": "Y3", "Random Wt Flag (Y/N)": "UNFI",
+        "Food Flag (Y/N)": "N", "Margin": "50", "Unit SRP": "16.4", "Active (Y/N)": "",
+        "Inactive": "N", "Date Added": 46371, "Item Int#": 500, "Qty/Case": "1",
+        "Item Units": "EA", "Pack Size": "1", "Shelf Tag Status": "NNNNNNNN",
+        "Hotlisted (Y/N)": "N", "Discountable Flag (Y/N)": "Y", "EBT Eligible (Y/N)": "N",
+    })
+    build_copos_xlsx(path, [
+        ["Source....: Item Database (4.1)"],
+        ["Created On: Tue Dec 15, 2026 at 10:54 AM"],
+        XLSX_ITEM_HEADERS + ["Mystery Column"],
+        row1, row2, row3,
+    ])
+    return path
 
 
 def _item_row(**over):
@@ -973,6 +1113,152 @@ class EditingAndReportTests(TempDBTestCase):
         self.assertEqual(max(ints), n)
 
 
+class XlsxImportTests(TempDBTestCase):
+    def test_xlsx_parse_and_import_roundtrip(self):
+        import copos_xlsx
+        from copos_sim_db import flag_yes
+        ITEM_KEYS = codec.ITEM_KEYS
+        path = build_xlsx_fixture(os.path.join(self.tmp, "itemdb.xlsx"))
+        meta, rows = copos_xlsx.read_copos_item_xlsx(path)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(meta["sheet"], "Sheet1")
+        self.assertEqual(len(meta["preamble"]), 2)
+        self.assertIn("Item Database (4.1)", meta["preamble"][0])
+        self.assertEqual(meta["ignored_headers"], ["Mystery Column"])
+        self.assertEqual(meta["extra_headers"], ["WIC Status", "Country of Origin", "Inactive"])
+        # Every header in the real 77-column export maps to an item key or an extra
+        mapped = {copos_xlsx.HEADER_MAP[copos_xlsx._nh(h)] for h in XLSX_ITEM_HEADERS}
+        self.assertTrue(set(ITEM_KEYS) <= mapped, set(ITEM_KEYS) - mapped)
+        self.assertTrue({"wic_status", "country_of_origin", "inactive"} <= mapped)
+
+        res = self.sim.import_file(path)
+        self.assertEqual(res["kind"], "xlsx_items")
+        self.assertEqual(res["parsed"], 3)
+        self.assertEqual(res["added"], 3)
+        self.assertEqual(res["updated"], 0)
+        self.assertEqual(res["skipped"], 0)
+        self.assertEqual(res["categories_added"], 2)
+        self.assertEqual(res["errors"], [])
+        self.assertIn("WIC Status", res["extra_headers"])
+        self.assertEqual(self.sim.item_count(), 3)
+        self.assertEqual(self.sim.category_count(), 2)
+        self.assertEqual({r["code"] for r in self.sim.list_categories()}, {"BEV", "PROD"})
+        self.assertTrue(all(r["description"] == "" for r in self.sim.list_categories()))
+
+        item = self.sim.get_item("012000161001")  # apostrophe stripped
+        self.assertIsNotNone(item)
+        self.assertEqual(item["description"], "Test XLSX Item One")
+        self.assertEqual(item["vendor_sku"], "00310082")  # apostrophe stripped
+        self.assertEqual(item["alt_code"], "026938626600")
+        self.assertEqual(item["location"], "13051")
+        self.assertEqual(item["category_code"], "BEV")
+        self.assertEqual(item["taxable"], "Y2")  # dirty tax class preserved
+        self.assertTrue(flag_yes(item["taxable"]))
+        self.assertEqual(item["unit_cost"], 4.5)
+        self.assertEqual(item["unit_srp"], 7.99)
+        self.assertEqual(item["margin"], 33.33)
+        self.assertEqual(item["case_retail"], 39.95)
+        self.assertEqual(item["qty_case"], 12)
+        self.assertEqual(item["pack_size"], "12 oz")
+        self.assertEqual(item["keyword1"], "k1")
+        self.assertEqual(item["shelf_tag_status"], "YYNNNNNN")
+        self.assertEqual(item["green_local"], "Y")
+        self.assertEqual(item["green_regional"], "")  # whitespace-only -> blank
+        self.assertEqual(item["basics"], "Y")
+        self.assertEqual(item["sale_price"], 5.99)
+        self.assertEqual(item["sale_starts"], "2026-11-14")  # Excel serial converted
+        self.assertEqual(item["sale_ends"], "2026-12-29")
+        self.assertEqual(item["sale_with_member_disc"], "Y")
+        self.assertEqual(item["flyer_type"], "COD")
+        self.assertIsNone(item["qty_on_hand"])  # blank QOH stays NULL, not 0
+        self.assertEqual(item["date_added"], "2023-08-31")  # serial 45169
+        self.assertEqual(item["date_last_sold"], "2026-09-09")
+        self.assertEqual(item["sales_6mo"], 10.0)
+        self.assertEqual(item["item_int"], 9539)
+        self.assertEqual(item["allergen_string"], "Y")
+        self.assertEqual(item["active"], "Y")
+
+        item2 = self.sim.get_item("379")  # code apostrophe stripped
+        self.assertIsNotNone(item2)
+        self.assertEqual(item2["description"], "NUT MIX DLX SALTED")
+        self.assertEqual(item2["active"], "N")
+        self.assertEqual(item2["taxable"], "N")
+        self.assertEqual(item2["qty_on_hand"], -2.0)
+        self.assertEqual(item2["item_units"], "LBS")
+        self.assertEqual(item2["random_weight"], "Y")
+        self.assertEqual(item2["shelf_tags"], "")  # blank preserved (not default Y)
+        self.assertEqual(item2["date_added"], "2023-04-11")
+        self.assertEqual(item2["item_int"], 12)
+        self.assertEqual(item2["category_code"], "PROD")
+        self.assertIsNone(self.sim.find_item("379"))
+        self.assertIsNotNone(self.sim.find_item("379", include_inactive=True))
+
+        item3 = self.sim.get_item("ABC123")
+        self.assertIsNotNone(item3)
+        self.assertEqual(item3["description"], "'NDUJA")  # apostrophe kept in names
+        self.assertEqual(item3["receipt_desc"], "'NDUJA")
+        self.assertEqual(item3["active"], "Y")  # fallback from Inactive=N
+        self.assertEqual(item3["taxable"], "Y3")
+        self.assertEqual(item3["random_weight"], "UNFI")  # dirty value preserved
+        self.assertIsNone(item3["qty_on_hand"])
+        self.assertEqual(item3["item_int"], 500)
+        self.assertEqual(item3["category_code"], "")
+        self.assertEqual(self.sim._next_item_int(), 9540)
+
+        # Tax codes Y1/Y2/Y3 count as taxable at the register; the item's sale
+        # window (2026-11-14..2026-12-29) applies on 2026-12-19 -> $5.99 + 7% tax
+        sale = self.sim.register_sale([{"code": "012000161001", "qty": 1}],
+                                      sale_date="2026-12-19")
+        self.assertAlmostEqual(sale["lines"][0]["price"], 5.99, places=2)
+        self.assertAlmostEqual(sale["sales_tax"], 0.42, places=2)
+        self.assertAlmostEqual(sale["total_sale"], 6.41, places=2)
+        sale3 = self.sim.register_sale([{"code": "ABC123", "qty": 1}],
+                                       sale_date="2026-12-19")
+        self.assertAlmostEqual(sale3["sales_tax"], 1.15, places=2)
+
+        # export preserves the dirty tax code
+        exported = codec.parse_table_text(self.sim.export_items_text(), codec.ITEM_COLUMNS)
+        self.assertEqual(len(exported), 3)
+        row = [r for r in exported if r["code"] == "012000161001"][0]
+        self.assertEqual(row["taxable"], "Y2")
+
+        # idempotent re-import: full snapshot updates, no duplicates
+        res2 = self.sim.import_file(path)
+        self.assertEqual(res2["added"], 0)
+        self.assertEqual(res2["updated"], 3)
+        self.assertEqual(res2["skipped"], 0)
+        self.assertEqual(res2["categories_added"], 0)
+        self.assertEqual(self.sim.item_count(), 3)
+        self.assertEqual(self.sim.category_count(), 2)
+
+        # detection + rejected legacy/broken files
+        self.assertEqual(codec.detect_kind(path), "xlsx_items")
+        bad = os.path.join(self.tmp, "broken.xlsx")
+        with open(bad, "w", encoding="utf-8") as fh:
+            fh.write("not a zip workbook")
+        err = self.sim.import_file(bad)
+        self.assertEqual(err["kind"], "xlsx_items")
+        self.assertIn("error", err)
+        self.assertIn("Not an XLSX", err["error"])
+        legacy = os.path.join(self.tmp, "old.xls")
+        with open(legacy, "wb") as fh:
+            fh.write(b"legacy")
+        err2 = self.sim.import_file(legacy)
+        self.assertIn("legacy .xls not supported", err2["error"])
+        self.assertEqual(codec.detect_kind(legacy), "xls_items")
+        self.assertEqual(self.sim.item_count(), 3)
+
+    def test_xlsx_bad_header_rejected(self):
+        path = os.path.join(self.tmp, "other.xlsx")
+        build_copos_xlsx(path, [["Hello"], ["World"], ["Foo", "Bar"], ["1", "2"]])
+        with self.assertRaises(ValueError) as ctx:
+            list(__import__("copos_xlsx").iter_copos_item_xlsx(path, {}))
+        self.assertIn("Not a CoPOS Item Database export", str(ctx.exception))
+        res = self.sim.import_file(path)
+        self.assertIn("error", res)
+        self.assertEqual(self.sim.item_count(), 0)
+
+
 class CliTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="copos-sim-cli-")
@@ -1014,6 +1300,31 @@ class CliTests(unittest.TestCase):
         self.db = os.path.join(self.tmp, "empty.db")
         p = self._run("init")
         self.assertIn("Initialised empty", p.stdout)
+
+    def test_cli_xlsx_import_and_detect(self):
+        path = build_xlsx_fixture(os.path.join(self.tmp, "itemdb.xlsx"))
+        p = self._run("init")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p = self._run("detect", path)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("xlsx_items", p.stdout)
+        p = self._run("import", path)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("xlsx_items imported", p.stdout)
+        self.assertIn("parsed=3", p.stdout)
+        self.assertIn("added=3", p.stdout)
+        self.assertIn("categories_added=2", p.stdout)
+        p = self._run("list-items", "--search", "NUT MIX")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("379", p.stdout)
+        self.assertIn("NUT MIX DLX SALTED", p.stdout)
+        p = self._run("summary")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Items: 3", p.stdout)
+        self.assertIn("Categories: 2", p.stdout)
+        p = self._run("import", path)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("updated=3", p.stdout)
 
     def test_cli_app_source_mode_and_sources(self):
         app_dir = os.path.join(self.tmp, "databases")
@@ -1308,6 +1619,43 @@ class GuiTests(unittest.TestCase):
                 self.assertIn("UNAVAILABLE", bad.status_var.get())
             finally:
                 bad._on_close()
+        finally:
+            app._on_close()
+
+    def test_gui_xlsx_import(self):
+        import sim_app
+        path = build_xlsx_fixture(os.path.join(self.tmp, "itemdb.xlsx"))
+        # Pre-populate the DB so SimApp doesn't seed demo data
+        sim = CoPOSSim(self.db_path)
+        try:
+            sim.import_file(path)
+        finally:
+            sim.close()
+        app = sim_app.SimApp(db_path=self.db_path, demo=False, today="2026-12-19",
+                             app_db_dir=os.path.join(self.tmp, "missing"))
+        try:
+            self._pump(app)
+            app.show_import()
+            self._pump(app)
+            res = app.do_import_file(path)
+            self.assertEqual(res["kind"], "xlsx_items")
+            self.assertEqual(res["updated"], 3)
+            log = app.import_log.get("1.0", "end")
+            self.assertIn("IMPORTED itemdb.xlsx as xlsx_items", log)
+            app.show_items()
+            self._pump(app)
+            rows = app.refresh_items()
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(len(app.items_tree.get_children()), 3)
+            app.show_categories()
+            self._pump(app)
+            self.assertEqual(len(app.cats_tree.get_children()), 2)
+            app.show_inventory()
+            self._pump(app)
+            self.assertEqual(len(app.inv_tree.get_children()), 3)
+            app.show_price_editor("012000161001")
+            self._pump(app)
+            self.assertEqual(app.price_desc_var.get().startswith("Test XLSX Item One"), True)
         finally:
             app._on_close()
 

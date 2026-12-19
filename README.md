@@ -130,9 +130,21 @@ is `../barcode-inventory/databases` (or `$BARCODE_DB_DIR` / `--app-db`).
 ### Importing large store CoPOS exports
 
 - Import files via GUI `10.6.1 File Import` or CLI `import FILE...`; kinds
-  auto-detected by filename/content: items (`ITEMS###.TXT`, 74 cols),
-  categories (`ITMCAT.TXT`), pricing (`IPTMP###.TXT`), sale file
-  (`SA######.TXT`), counts (`INYYYYMM.TXT`), location file.
+  auto-detected by filename/content: **CoPOS 4.1 Item Database `.xlsx`
+  spreadsheets**, items (`ITEMS###.TXT`, 74 cols), categories (`ITMCAT.TXT`),
+  pricing (`IPTMP###.TXT`), sale file (`SA######.TXT`), counts
+  (`INYYYYMM.TXT`), location file. Raw spreadsheets/DBs are git-ignored.
+- Spreadsheet import (`databasedec2026.xlsx` / any CoPOS 4.1 Item Database
+  export): preamble rows skipped, header row detected (74 item fields + WIC
+  Status / Country of Origin / Inactive extras), rows streamed into one
+  transaction; Excel serial dates become ISO dates; leading `'` text-prefixes
+  are removed from code-like fields (UPC/PLU, vendor SKU, alt code, location)
+  while product names such as `'NDUJA` keep their apostrophe; blank cells are
+  applied as blanks/NULLs (full snapshot); dirty values are preserved
+  (`Taxable` `Y1`/`Y2`/`Y3`, `Random Wt` `UNFI`, blank shelf tags); missing
+  category codes are created as categories (descriptions are not part of the
+  item export, so they start blank). Re-importing updates existing codes, no
+  duplicates. A real export of 18,511 items imports in about **5 s**.
 - Item import is a single transaction with cached next-internal-number, so a
   5,000-row item file imports in about **0.6 s** (was quadratic before). A
   4,000-row regression test asserts completion under 10 s and sequential
@@ -161,7 +173,8 @@ python3 copos_sim_cli.py [--db PATH] [--source copos|app] [--app-db DIR] <comman
 
 init [--demo] [--today YYYY-MM-DD]     create/initialise DB; --demo seeds dirty data (copos only)
 reset                                  clear all data (copos only)
-import FILE...                         import by filename/content detection (copos only)
+import FILE...                         import by filename/content detection (copos only):
+                                       CoPOS 4.1 Item Database .xlsx or TXT/TSV exports
 export {items,categories,pricing,movement,counts,tlog} [OUT]
                                        write a CoPOS-format file; counts --month, tlog --date
                                        (all kinds work in app mode except tlog, which needs sales)
@@ -175,7 +188,7 @@ report {recap,dept,returns,top,valuation,missing-cost,on-sale} [--from D] [--to 
                                        print a CoPOS-style report (both sources; app explains no sales)
 summary [--date YYYY-MM-DD]            sales/item count overview + active source line
 sources                                show both sources (CoPOS DB, App DB) + active one
-detect FILE...                         detect CoPOS file kind
+detect FILE...                         detect CoPOS file kind (xlsx_items, items, categories, …)
 ```
 
 Writes in `--source app` mode fail cleanly with `ERROR: ... requires CoPOS
@@ -186,6 +199,7 @@ database mode (--source copos); App database mode is read-only.` A missing
 
 | File | Kind | Import behaviour | Export |
 | --- | --- | --- | --- |
+| `*.xlsx` (CoPOS 4.1 Item Database spreadsheet export) | `xlsx_items` | Preamble skipped, header auto-detected (77 cols: 74 item fields + WIC Status / Country of Origin / Inactive), full-snapshot update (blank cells applied), Excel serial → ISO dates, apostrophe prefix rules, dirty tax/random-weight values preserved, categories auto-created from non-empty codes (blank descriptions), extra columns reported. `.xls` legacy refused; save as `.xlsx` | — (use `export items` for a 74-col TSV) |
 | `ITEMS###.TXT` | items (74-col template) | Required code + description; defaults for new items; existing items update non-empty cells only; `Old Item Code` renames with collision check; linear single-transaction import | `export items` writes preamble + 74-col header + all items |
 | `ITMCAT.TXT` | categories (5 cols) | New/updated by code; code ≤8, description ≤30; internal numbers assigned | `export categories` |
 | `IPTMP###.TXT` | pricing (7 cols) | Matches exact code then canonical GTIN; updates non-null cost/SRP/qty-case/case fields; unknown codes reported | `export pricing` (rows with cost/SRP) |
@@ -200,8 +214,10 @@ database mode (--source copos); App database mode is read-only.` A missing
 - Retail = active `sale_price` inside `sale_starts..sale_ends` (inclusive;
   blank ends open) else `unit_srp`; explicit line `price` overrides.
 - Member discount = `member_discount_rate` meta (default 10%) when member # is
-  provided and item `discountable = Y`; tax = `tax_rate` (default 7%) on
-  discounted line extension when `taxable = Y`.
+  provided and item `discountable = Y`; tax = `tax_rate` (default 7%) on the
+  discounted line extension when the tax flag is taxable (`Y`, and CoPOS tax
+  class codes `Y1`/`Y2`/`Y3` count as taxable; the class number itself is not
+  separately modeled).
 - Totals: `gross_sale = pre-tax extensions + tax`; `total_sale = gross −
   discounts`; `net_sale = total_sale − tax`; `cogs = qty × unit_cost`; `gross
   profit = net − cogs`; `items_count = rounded units`.
@@ -217,7 +233,7 @@ database mode (--source copos); App database mode is read-only.` A missing
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_sim -v                    # 33 tests (GUI skipped headless)
+python3 -m unittest test_copos_sim -v                    # 37 tests (GUI skipped headless)
 xvfb-run -a -s "-screen 0 1280x800x24" python3 -W error::ResourceWarning -m unittest test_copos_sim -v
 ```
 
@@ -226,9 +242,12 @@ returns/errors, all file imports/exports, CLI flow, **AppCatalogSource mapping/
 dedupe/exports/read-only guards**, **CLI app source mode + sources + errors**,
 **item/category CRUD + merge/delete/rename/` .PLU` + replace text + locations +
 periodic counts**, **pricing math/reports/backup/void**, **4,000-row linear
-import**, and **Tk GUI dual-source switching, read-only enforcement, command-
-prompt menus, CRUD forms, price editor, reports, constants, calculator, returns,
-Esc menu-back hierarchy and numpad-Enter submission**
+import**, **CoPOS 4.1 .xlsx import (header map for all 77 real export headers,
+apostrophes, Excel serial dates, blank snapshot cells, dirty Y1/Y2/Y3 tax and
+UNFI random-weight values, category creation, idempotent re-import, bad/legacy
+workbooks, CLI + GUI import)**, and **Tk GUI dual-source switching, read-only
+enforcement, command-prompt menus, CRUD forms, price editor, reports, constants,
+calculator, returns, Esc menu-back hierarchy and numpad-Enter submission**
 plus the original register/screens flow.
 
 ## Project structure
@@ -236,11 +255,12 @@ plus the original register/screens flow.
 | File | Purpose |
 | --- | --- |
 | `copos_codec.py` | Standalone TSV layout codecs + TLOG field maps (104/36/40/22), readers/writers, `detect_kind` |
-| `copos_sim_db.py` | `CoPOSSim` SQLite store: schema, imports/exports (linear item import), register/return/void, movement windows, count snapshots, CRUD (`save_item`, `merge_items`, `delete_item`, category/location CRUD), pricing math, reports, backup, dirty demo seed |
+| `copos_xlsx.py` | Stdlib XLSX reader for CoPOS 4.1 Item Database spreadsheet exports: shared strings, streaming sheet rows, header alias map (77-col 2026 export + template aliases), Excel-serial date conversion, apostrophe cleanup, dirty flag preservation |
+| `copos_sim_db.py` | `CoPOSSim` SQLite store: schema, imports/exports (linear item import + full-snapshot XLSX import), register/return/void, movement windows, count snapshots, CRUD (`save_item`, `merge_items`, `delete_item`, category/location CRUD), pricing math, reports, backup, dirty demo seed |
 | `copos_sources.py` | `AppCatalogSource` (read-only CoPOS-style view over barcode-inventory SQLite databases), `SourceUnavailable`, `default_app_db_dir`, app exports/reports |
 | `copos_sim_cli.py` | Headless CLI with `--source copos|app`, `--app-db`, `sources`, `report`, `count`, `--limit` |
 | `sim_app.py` | Blue-screen COPOS-style Tkinter clone GUI: SOURCE bar, prompt menus, authentic palette, register/items/categories/locations/inventory/pricing/reports/system/other screens |
-| `test_copos_sim.py` | 33 offline tests incl. app-source, dual-source GUI, CRUD/reports, large import, Esc/numpad-Enter, current barcode-schema fields |
+| `test_copos_sim.py` | 37 offline tests incl. app-source, dual-source GUI, CRUD/reports, large import, XLSX import (synthetic workbook writer), Esc/numpad-Enter, current barcode-schema fields |
 | `copos-sim.db` | Runtime CoPOS DB (git-ignored) |
 
 ## Known simplifications / limits
@@ -261,8 +281,18 @@ plus the original register/screens flow.
 - Period/TLOG dates follow the published `MM/DD/YYYY` spec; internal DB dates
   are ISO. Category internal numbers are simulator-assigned. Item import
   treats blank cells as "leave unchanged"; blank description for a new item is
-  noted. `INYYYYMM.TXT` header is simulator-documented (manual fixes only the
-  filename); bridge reads it plus CoSAT worksheet layout.
+  noted (XLSX snapshot imports instead apply blanks). `INYYYYMM.TXT` header is
+  simulator-documented (manual fixes only the filename); bridge reads it plus
+  CoSAT worksheet layout.
+- CoPOS 4.1 XLSX exports do not include category descriptions, so imported
+  categories start with their code and a blank description (edit in 4.2).
+  Extra 2026 columns `WIC Status` and `Country of Origin` are not stored (they
+  are blank in current exports and reported as ignored extras). Tax class
+  codes `Y1`/`Y2`/`Y3` are preserved as text and treated as taxable with the
+  single simulator tax rate; class-specific rates are not modeled. `Random Wt`
+  anomalies such as `UNFI` are preserved as exported. Legacy `.xls` workbooks
+  are refused — save them as `.xlsx`. Raw `.xlsx` exports and runtime `.db`
+  files are git-ignored and never committed.
 
 No license file included. All rights reserved by the author unless a license
 is added. See `HANDOFF.md` for architecture, verification and pitfalls.
