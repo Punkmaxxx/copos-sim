@@ -152,6 +152,12 @@ class SimApp(tk.Tk):
         self._menu_dispatch: dict = {}
         self._current_report = ""
         self._scope_back = None
+        self._sort_states = {
+            "items": {"col": None, "desc": False},
+            "categories": {"col": None, "desc": False},
+            "inventory": {"col": None, "desc": False},
+            "locations": {"col": None, "desc": False},
+        }
         self._build_shell()
         self.show_main_menu()
         if source == "app":
@@ -941,13 +947,19 @@ class SimApp(tk.Tk):
         return {"item": item, "price": price, "sale": used_sale, "text": msg}
 
     # ------------------------------------------------------------------ 4.1 items
-    def _make_tree(self, parent, cols, spec):
+    def _make_tree(self, parent, cols, spec, sort_handler=None):
         frame = tk.Frame(parent, bg=BG)
         frame.pack(fill="both", expand=True)
         tree = ttk.Treeview(frame, columns=cols, show="headings")
+        labels = {}
         for col, label, width in spec:
-            tree.heading(col, text=label)
+            labels[col] = label
+            if sort_handler is not None:
+                tree.heading(col, text=label, command=lambda c=col: sort_handler(c))
+            else:
+                tree.heading(col, text=label)
             tree.column(col, width=width, anchor="w", stretch=(col == "description"))
+        tree._sort_labels = labels  # base heading text for ▲/▼ indicators
         y = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         x = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
         tree.configure(yscrollcommand=y.set, xscrollcommand=x.set)
@@ -957,6 +969,74 @@ class SimApp(tk.Tk):
         tree.tag_configure("inactive", foreground=FG_DIM)
         tree.tag_configure("negative", foreground=RED)
         return tree
+
+    # -- clickable heading sorting -----------------------------------------
+    @staticmethod
+    def _sort_cell_value(value, numeric: bool):
+        if numeric:
+            s = str(value).strip().replace(",", "").replace("$", "").replace("%", "")
+            try:
+                return (0, float(s))
+            except ValueError:
+                return (1, str(value).casefold())
+        return (0, str(value).casefold())
+
+    def _sort_rows(self, rows, key_map, state):
+        """Sort all rows for a table; blank cells always go last."""
+        col = state.get("col")
+        if not col or col not in key_map:
+            return list(rows)
+        getter, numeric = key_map[col]
+        nonblank = []
+        blanks = []
+        for r in rows:
+            try:
+                v = getter(r)
+            except Exception:  # noqa: BLE001 - tolerate odd dirty rows
+                v = None
+            if v is None or (isinstance(v, str) and not v.strip()):
+                blanks.append(r)
+            else:
+                nonblank.append((self._sort_cell_value(v, numeric), r))
+        nonblank.sort(key=lambda pair: pair[0], reverse=bool(state.get("desc")))
+        return [r for _, r in nonblank] + blanks
+
+    def _toggle_sort(self, table_key: str, col: str) -> dict:
+        st = self._sort_states.setdefault(table_key, {"col": None, "desc": False})
+        if st.get("col") == col:
+            st["desc"] = not st.get("desc", False)
+        else:
+            st["col"] = col
+            st["desc"] = False
+        return st
+
+    def _update_sort_headings(self, tree, col: str | None, desc: bool):
+        labels = getattr(tree, "_sort_labels", {})
+        for c, label in labels.items():
+            arrow = ""
+            if c == col:
+                arrow = " ▼" if desc else " ▲"
+            tree.heading(c, text=f"{label}{arrow}")
+
+    def _sort_items_by_heading(self, col: str):
+        self._toggle_sort("items", col)
+        self.refresh_items()
+        return self._sort_states["items"]
+
+    def _sort_categories_by_heading(self, col: str):
+        self._toggle_sort("categories", col)
+        self.refresh_categories()
+        return self._sort_states["categories"]
+
+    def _sort_inventory_by_heading(self, col: str):
+        self._toggle_sort("inventory", col)
+        self.refresh_inventory()
+        return self._sort_states["inventory"]
+
+    def _sort_locations_by_heading(self, col: str):
+        self._toggle_sort("locations", col)
+        self.refresh_locations()
+        return self._sort_states["locations"]
 
     def show_items(self):
         self.screen = "items"
@@ -985,7 +1065,7 @@ class SimApp(tk.Tk):
             ("category", "Category", 75), ("brand", "Brand", 75), ("cost", "Cost", 62),
             ("srp", "SRP", 62), ("qoh", "QOH", 55), ("active", "Act", 40), ("item_int", "Int#", 50),
             ("src", "Source DB", 100),
-        ])
+        ], sort_handler=self._sort_items_by_heading)
         self.items_tree.bind("<Double-1>", lambda _e: self._edit_selected_item())
         self.refresh_items()
         if self.is_readonly():
@@ -1015,8 +1095,24 @@ class SimApp(tk.Tk):
         if search is not None:
             self.search_var.set(search)
         rows = self.db.list_items(self.search_var.get() if hasattr(self, "search_var") else "")
+        item_sort_map = {
+            "code": (lambda r: _row_val(r, "code"), False),
+            "description": (lambda r: _row_val(r, "description"), False),
+            "dept": (lambda r: _row_val(r, "department"), True),
+            "category": (lambda r: _row_val(r, "category_code"), False),
+            "brand": (lambda r: _row_val(r, "brand_display") or _row_val(r, "brand_code"), False),
+            "cost": (lambda r: _row_val(r, "unit_cost"), True),
+            "srp": (lambda r: _row_val(r, "unit_srp"), True),
+            "qoh": (lambda r: _row_val(r, "qty_on_hand"), True),
+            "active": (lambda r: _row_val(r, "active", "Y"), False),
+            "item_int": (lambda r: _row_val(r, "item_int"), True),
+            "src": (lambda r: _row_val(r, "source_db") or "CoPOS", False),
+        }
+        state = self._sort_states["items"]
+        rows = self._sort_rows(rows, item_sort_map, state)
         if not hasattr(self, "items_tree") or not self.items_tree.winfo_exists():
             return rows
+        self._update_sort_headings(self.items_tree, state.get("col"), state.get("desc", False))
         self.items_tree.delete(*self.items_tree.get_children())
         shown = rows[:MAX_TABLE_ROWS]
         for r in shown:
@@ -1233,7 +1329,7 @@ class SimApp(tk.Tk):
             ("code", "Category Code", 120), ("description", "Description", 360),
             ("food", "Food Items", 90), ("rw", "R/Wt Items", 100), ("margin", "Margin", 80),
             ("int", "Int#", 60),
-        ])
+        ], sort_handler=self._sort_categories_by_heading)
         self.cats_tree.bind("<Double-1>", lambda _e: self._edit_selected_category())
         self.refresh_categories()
         if self.is_readonly():
@@ -1257,7 +1353,18 @@ class SimApp(tk.Tk):
 
     def refresh_categories(self):
         rows = self.db.list_categories()
+        cat_sort_map = {
+            "code": (lambda r: _row_val(r, "code"), False),
+            "description": (lambda r: _row_val(r, "description"), False),
+            "food": (lambda r: _row_val(r, "food_item"), False),
+            "rw": (lambda r: _row_val(r, "random_weight"), False),
+            "margin": (lambda r: _row_val(r, "margin"), True),
+            "int": (lambda r: _row_val(r, "category_int"), True),
+        }
+        state = self._sort_states["categories"]
+        rows = self._sort_rows(rows, cat_sort_map, state)
         if hasattr(self, "cats_tree") and self.cats_tree.winfo_exists():
+            self._update_sort_headings(self.cats_tree, state.get("col"), state.get("desc", False))
             self.cats_tree.delete(*self.cats_tree.get_children())
             for r in rows:
                 self.cats_tree.insert("", "end", values=(
@@ -1430,7 +1537,7 @@ class SimApp(tk.Tk):
         cols = ("code", "description", "feet")
         self.locations_tree = self._make_tree(wrap, cols, [
             ("code", "Location Code", 150), ("description", "Description", 460), ("feet", "Linear Feet", 120),
-        ])
+        ], sort_handler=self._sort_locations_by_heading)
         self.refresh_locations()
         if self.is_readonly():
             self._set_bar([("Delete Selected", self._delete_selected_location, {"state": "disabled"}),
@@ -1446,7 +1553,15 @@ class SimApp(tk.Tk):
 
     def refresh_locations(self):
         rows = self.db.list_locations() if hasattr(self.db, "list_locations") else []
+        loc_sort_map = {
+            "code": (lambda r: _row_val(r, "location_code"), False),
+            "description": (lambda r: _row_val(r, "description"), False),
+            "feet": (lambda r: _row_val(r, "linear_feet"), True),
+        }
+        state = self._sort_states["locations"]
+        rows = self._sort_rows(rows, loc_sort_map, state)
         if hasattr(self, "locations_tree") and self.locations_tree.winfo_exists():
+            self._update_sort_headings(self.locations_tree, state.get("col"), state.get("desc", False))
             self.locations_tree.delete(*self.locations_tree.get_children())
             for r in rows:
                 self.locations_tree.insert("", "end", values=(
@@ -1526,7 +1641,7 @@ class SimApp(tk.Tk):
             ("code", "Item Code", 120), ("description", "Description", 280),
             ("qty", "QOH", 65), ("reorder", "Re-Order", 75), ("location", "Location", 95),
             ("dept", "Dept", 50), ("category", "Category", 90),
-        ])
+        ], sort_handler=self._sort_inventory_by_heading)
         self.refresh_inventory()
         if self.is_readonly():
             bar = [("Enter Count", self.save_count_entry, {"state": "disabled"}),
@@ -1544,10 +1659,22 @@ class SimApp(tk.Tk):
         self.refresh_store_label()
 
     def refresh_inventory(self):
-        rows = self.db.list_items(limit=MAX_TABLE_ROWS)
+        rows = self.db.list_items()
+        inv_sort_map = {
+            "code": (lambda r: _row_val(r, "code"), False),
+            "description": (lambda r: _row_val(r, "description"), False),
+            "qty": (lambda r: _row_val(r, "qty_on_hand"), True),
+            "reorder": (lambda r: _row_val(r, "reorder_level"), True),
+            "location": (lambda r: _row_val(r, "location"), False),
+            "dept": (lambda r: _row_val(r, "department"), True),
+            "category": (lambda r: _row_val(r, "category_code"), False),
+        }
+        state = self._sort_states["inventory"]
+        rows = self._sort_rows(rows, inv_sort_map, state)
         if hasattr(self, "inv_tree") and self.inv_tree.winfo_exists():
+            self._update_sort_headings(self.inv_tree, state.get("col"), state.get("desc", False))
             self.inv_tree.delete(*self.inv_tree.get_children())
-            for r in rows:
+            for r in rows[:MAX_TABLE_ROWS]:
                 tags = []
                 if (_row_val(r, "qty_on_hand", 0) or 0) <= 0:
                     tags.append("negative")

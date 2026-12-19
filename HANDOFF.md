@@ -28,7 +28,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 
 - Working tree on `main`, docs current with a concise **Features** list in
   `README.md` and architecture/verification here.
-- Tests: `test_copos_sim.py` **37 tests pass** (4 GUI/display skips headless;
+- Tests: `test_copos_sim.py` **38 tests pass** (4 GUI/display skips headless;
   use `xvfb-run` for GUI tests). Companion `copos-bridge` **29 tests pass** and
   integration test **1 pass**.
 - CoPOS 4.1 `.xlsx` Item Database spreadsheet import is supported (`copos_xlsx.py`
@@ -157,6 +157,17 @@ test_copos_sim.py (unittest) ─────       │      ├ copos_codec.py (
     option dispatch replaced per menu.
   - bottom `You Can:` light-gray choice bar (`_set_bar`), first/default action
     red; disabled state in app mode for mutating actions.
+  - **clickable heading sorting** on all four Treeview tables (Items,
+    Categories, Inventory, Locations): `_make_tree(..., sort_handler=...)`
+    installs Tk heading callbacks; `_toggle_sort(table, col)` = ascending on
+    first click/new column, descending on repeat; `_update_sort_headings`
+    rewrites heading text with ▲/▼ (base labels on `tree._sort_labels`);
+    `_sort_rows(rows, key_map, state)` sorts the full filtered row list
+    (numeric-aware via `_sort_cell_value`, case-insensitive text, blanks
+    appended last in both directions) BEFORE slicing to `MAX_TABLE_ROWS`;
+    sort state lives in `self._sort_states` and persists across refresh,
+    search and source switches. Inventory now loads all rows via
+    `list_items()` and slices after sorting (was DB-limited to 3000).
   - screens: `show_main_menu`, `show_database_menu`, `show_items`,
     `show_item_editor`, `show_merge_items`, `show_categories`,
     `show_category_editor`, `show_merge_categories`, `show_locations`,
@@ -197,7 +208,7 @@ test_copos_sim.py (unittest) ─────       │      ├ copos_codec.py (
 ## Verification status
 
 - `xvfb-run -a -s "-screen 0 1280x800x24" python3 -W error::ResourceWarning -m unittest
-  test_copos_sim -v` → **37 tests pass** (4 display/GUI skips headless):
+  test_copos_sim -v` → **38 tests pass** (4 display/GUI skips headless):
   - codec/TLOG/detection, dirty seed, lookups, sales math/window/returns/
     errors, imports/exports/movement, CLI flow (existing)
   - **XlsxImportTests**: synthetic CoPOS-style workbook writer (77 real headers
@@ -219,6 +230,11 @@ test_copos_sim.py (unittest) ─────       │      ├ copos_codec.py (
   - GUI old register/screens flow + new dual-source switch/read-only test +
     menu prompt paths/CRUD forms/merge/price editor/reports/constants/backup/
     calculator/register extras + **Esc back navigation & KP_Enter submission**
+    + **clickable heading sorting** (invokes real Tk heading `command` via
+    `tree.tk.call(tree.heading(col, "command"))`; Items description/cost
+    text+numeric with blanks last, categories description/margin, inventory
+    QOH, locations code; asc→desc arrows; search preserves sort; 3,505-row fake
+    list asserts sorting before 3,000-row cap and count label)
     (new)
 - Bridge regression: `../copos-bridge` **29 tests pass**, integration test
   `test_integration_copos_sim` **1 test passes** with this repo.
@@ -293,6 +309,19 @@ test_copos_sim.py (unittest) ─────       │      ├ copos_codec.py (
   import buttons keep them in a grid — six in one row clipped `Auto-detect`.
 - **App report methods must always exist** on both sources (GUI report screen
   calls them in app mode and expects explanatory text for sales reports).
+- **Table sorting**: heading clicks are wired through `_make_tree`'s
+  `sort_handler`; a test can trigger the real callback with
+  `tree.tk.call(tree.heading(col, "command"))`. Never sort only the rows
+  currently inserted in the Treeview — `refresh_items`/`refresh_inventory`
+  sort the full filtered result first and then slice `MAX_TABLE_ROWS`.
+  Blank cells (`None`/empty) stay last for both directions by appending them
+  after the reversed non-blank sort. Sort state is per table in
+  `_sort_states` and should persist across Search/Refresh and source switches;
+  reset only when you intentionally want a new default order. Inventory
+  sorting fetches the whole item list (~1.1 s on 18.5k rows, including screen
+  render) instead of passing `limit=MAX_TABLE_ROWS` to the DB. Arrow markers
+  (▲/▼) are added by `_update_sort_headings` using each tree's `_sort_labels`;
+  base heading text must not include arrows.
 - **App source `get_meta`/`active_sale_price`** are shims so register price
   check and constants display don't crash in read-only mode.
 - **GUI tests**: use `xvfb-run`; close every app with `_on_close()` (closes

@@ -22,6 +22,7 @@ choice bar at the bottom.
 - **Full catalog operations** — item/category add/edit/delete/merge, `.PLU` auto-numbering, locations, replace-text, periodic counts and CoPOS-file import/export.
 - **Shared import/export formats** — ITEMS, ITMCAT, IPTMP pricing, sale files, inventory counts and TLOG for round-trip testing with `copos-bridge`.
 - **Current barcode-inventory fields in App mode** — Vendor, SRP, Cost, stock and sizes mapped into CoPOS item views; legacy rows still read via price fallback.
+- **Clickable column sorting** — click any heading in Items, Categories, Inventory or Locations to sort ascending; click again for descending. Numeric columns (cost, SRP, QOH, margin, Int#, linear feet) sort numerically, blanks always stay last, headings show ▲/▼, and sort state persists across search/refresh/source switches. Sorting runs over all filtered rows *before* the 3,000-row GUI display cap.
 - **Keyboard-friendly navigation** — Enter/keypad-Enter submits prompts and Esc walks back through the menu hierarchy.
 - **Fast bulk import** — linear item import (~5,000 rows ≈ 0.6 s), capped GUI tables and headless CLI companion.
 
@@ -150,8 +151,10 @@ is `../barcode-inventory/databases` (or `$BARCODE_DB_DIR` / `--app-db`).
   4,000-row regression test asserts completion under 10 s and sequential
   `item_int`s.
 - Tables in the GUI render at most 3,000 rows at once and show
-  `N item(s) found (showing first 3000) / total`; use the Query/Find box or
-  CLI `list-items --search ... --limit N` for big datasets.
+  `N item(s) found (showing first 3000) / total`; click a column heading to
+  sort the full filtered list (ascending → descending) before that cap is
+  applied. Use the Query/Find box or CLI `list-items --search ... --limit N`
+  for big datasets.
 - After import, switch the SOURCE bar to **App database (READ-ONLY)** to see
   your barcode-inventory catalog in the same screens, then back to CoPOS
   database for the imported store data.
@@ -233,7 +236,7 @@ database mode (--source copos); App database mode is read-only.` A missing
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_sim -v                    # 37 tests (GUI skipped headless)
+python3 -m unittest test_copos_sim -v                    # 38 tests (GUI skipped headless)
 xvfb-run -a -s "-screen 0 1280x800x24" python3 -W error::ResourceWarning -m unittest test_copos_sim -v
 ```
 
@@ -245,10 +248,14 @@ periodic counts**, **pricing math/reports/backup/void**, **4,000-row linear
 import**, **CoPOS 4.1 .xlsx import (header map for all 77 real export headers,
 apostrophes, Excel serial dates, blank snapshot cells, dirty Y1/Y2/Y3 tax and
 UNFI random-weight values, category creation, idempotent re-import, bad/legacy
-workbooks, CLI + GUI import)**, and **Tk GUI dual-source switching, read-only
-enforcement, command-prompt menus, CRUD forms, price editor, reports, constants,
-calculator, returns, Esc menu-back hierarchy and numpad-Enter submission**
-plus the original register/screens flow.
+workbooks, CLI + GUI import)**,
+**clickable table-heading sorting (real Tk heading commands, asc/desc toggle, ▲/▼
+indicators, numeric cost/SRP/QOH/margin/locations sorting, blanks last, sort
+persists across search, all four tables, and sort-before-3000-cap on 3,505
+rows)**, and **Tk GUI dual-source switching, read-only enforcement,
+command-prompt menus, CRUD forms, price editor, reports, constants, calculator,
+returns, Esc menu-back hierarchy and numpad-Enter submission** plus the
+original register/screens flow.
 
 ## Project structure
 
@@ -259,8 +266,8 @@ plus the original register/screens flow.
 | `copos_sim_db.py` | `CoPOSSim` SQLite store: schema, imports/exports (linear item import + full-snapshot XLSX import), register/return/void, movement windows, count snapshots, CRUD (`save_item`, `merge_items`, `delete_item`, category/location CRUD), pricing math, reports, backup, dirty demo seed |
 | `copos_sources.py` | `AppCatalogSource` (read-only CoPOS-style view over barcode-inventory SQLite databases), `SourceUnavailable`, `default_app_db_dir`, app exports/reports |
 | `copos_sim_cli.py` | Headless CLI with `--source copos|app`, `--app-db`, `sources`, `report`, `count`, `--limit` |
-| `sim_app.py` | Blue-screen COPOS-style Tkinter clone GUI: SOURCE bar, prompt menus, authentic palette, register/items/categories/locations/inventory/pricing/reports/system/other screens |
-| `test_copos_sim.py` | 37 offline tests incl. app-source, dual-source GUI, CRUD/reports, large import, XLSX import (synthetic workbook writer), Esc/numpad-Enter, current barcode-schema fields |
+| `sim_app.py` | Blue-screen COPOS-style Tkinter clone GUI: SOURCE bar, prompt menus, authentic palette, register/items/categories/locations/inventory/pricing/reports/system/other screens, clickable ascending/descending column-heading sorting on all tables (▲/▼, numeric-aware, blanks last) |
+| `test_copos_sim.py` | 38 offline tests incl. app-source, dual-source GUI, CRUD/reports, large import, XLSX import (synthetic workbook writer), heading sorting, Esc/numpad-Enter, current barcode-schema fields |
 | `copos-sim.db` | Runtime CoPOS DB (git-ignored) |
 
 ## Known simplifications / limits

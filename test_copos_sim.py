@@ -1659,6 +1659,151 @@ class GuiTests(unittest.TestCase):
         finally:
             app._on_close()
 
+    def test_gui_column_heading_sorting(self):
+        import sim_app
+        app = sim_app.SimApp(db_path=self.db_path, demo=True, today="2026-12-19",
+                             app_db_dir=os.path.join(self.tmp, "missing"))
+        try:
+            self._pump(app)
+            app.show_items()
+            self._pump(app)
+            for col in ("code", "description", "dept", "category", "brand", "cost",
+                        "srp", "qoh", "active", "item_int", "src"):
+                self.assertTrue(app.items_tree.heading(col, "command"))
+
+            # Clicking a heading via its real Tk command: asc first, desc second
+            app.items_tree.tk.call(app.items_tree.heading("description", "command"))
+            self._pump(app)
+            self.assertEqual(app.items_tree.heading("description", "text"), "Description ▲")
+            rows = app.refresh_items()
+            descs = [r["description"].casefold() for r in rows]
+            self.assertEqual(descs, sorted(descs))
+            app.items_tree.tk.call(app.items_tree.heading("description", "command"))
+            self._pump(app)
+            self.assertEqual(app.items_tree.heading("description", "text"), "Description ▼")
+            rows = app.refresh_items()
+            descs = [r["description"].casefold() for r in rows]
+            self.assertEqual(descs, sorted(descs, reverse=True))
+
+            # Numeric cost sort: numbers, blank costs always last; arrow moves
+            app.items_tree.tk.call(app.items_tree.heading("cost", "command"))
+            self._pump(app)
+            self.assertEqual(app.items_tree.heading("cost", "text"), "Cost ▲")
+            self.assertEqual(app.items_tree.heading("description", "text"), "Description")
+            rows = app.refresh_items()
+            vals = [r["unit_cost"] for r in rows]
+            non = [v for v in vals if v is not None]
+            self.assertEqual(non, sorted(non))
+            self.assertTrue(all(v is None for v in vals[len(non):]))
+            app.items_tree.tk.call(app.items_tree.heading("cost", "command"))
+            self._pump(app)
+            self.assertEqual(app.items_tree.heading("cost", "text"), "Cost ▼")
+            rows = app.refresh_items()
+            vals = [r["unit_cost"] for r in rows]
+            non = [v for v in vals if v is not None]
+            self.assertEqual(non, sorted(non, reverse=True))
+            self.assertTrue(all(v is None for v in vals[len(non):]))
+
+            # Search keeps the active sort column/direction
+            rows = app.refresh_items("Chips")
+            self.assertEqual(app.items_tree.heading("cost", "text"), "Cost ▼")
+            vals = [r["unit_cost"] for r in rows]
+            non = [v for v in vals if v is not None]
+            self.assertEqual(non, sorted(non, reverse=True))
+            app.refresh_items("")
+
+            # Categories: description text + numeric margin sorting
+            app.show_categories()
+            self._pump(app)
+            app.cats_tree.tk.call(app.cats_tree.heading("description", "command"))
+            self._pump(app)
+            cats = app.refresh_categories()
+            names = [r["description"].casefold() for r in cats if r["description"]]
+            self.assertEqual(names, sorted(names))
+            self.assertEqual(app.cats_tree.heading("description", "text"), "Description ▲")
+            app.cats_tree.tk.call(app.cats_tree.heading("description", "command"))
+            self._pump(app)
+            cats = app.refresh_categories()
+            names = [r["description"].casefold() for r in cats if r["description"]]
+            self.assertEqual(names, sorted(names, reverse=True))
+            self.assertEqual(app.cats_tree.heading("description", "text"), "Description ▼")
+            app.cats_tree.tk.call(app.cats_tree.heading("margin", "command"))
+            self._pump(app)
+            cats = app.refresh_categories()
+            margins = [m for m in (r["margin"] for r in cats) if m is not None]
+            self.assertEqual(margins, sorted(margins))
+            self.assertEqual(app.cats_tree.heading("margin", "text"), "Margin ▲")
+            self.assertEqual(app.cats_tree.heading("description", "text"), "Description")
+
+            # Inventory: numeric QOH ascending/descending
+            app.show_inventory()
+            self._pump(app)
+            app.inv_tree.tk.call(app.inv_tree.heading("qty", "command"))
+            self._pump(app)
+            rows = app.refresh_inventory()
+            qvals = [r["qty_on_hand"] for r in rows if r["qty_on_hand"] is not None]
+            self.assertEqual(qvals, sorted(qvals))
+            self.assertEqual(app.inv_tree.heading("qty", "text"), "QOH ▲")
+            app.inv_tree.tk.call(app.inv_tree.heading("qty", "command"))
+            self._pump(app)
+            rows = app.refresh_inventory()
+            qvals = [r["qty_on_hand"] for r in rows if r["qty_on_hand"] is not None]
+            self.assertEqual(qvals, sorted(qvals, reverse=True))
+            self.assertEqual(app.inv_tree.heading("qty", "text"), "QOH ▼")
+
+            # Locations: code text ascending/descending
+            app.show_locations()
+            self._pump(app)
+            app.locations_tree.tk.call(app.locations_tree.heading("code", "command"))
+            self._pump(app)
+            locs = app.refresh_locations()
+            codes = [r["location_code"] for r in locs]
+            self.assertEqual(codes, sorted(codes))
+            self.assertEqual(app.locations_tree.heading("code", "text"), "Location Code ▲")
+            app.locations_tree.tk.call(app.locations_tree.heading("code", "command"))
+            self._pump(app)
+            locs = app.refresh_locations()
+            codes = [r["location_code"] for r in locs]
+            self.assertEqual(codes, sorted(codes, reverse=True))
+            self.assertEqual(app.locations_tree.heading("code", "text"), "Location Code ▼")
+
+            # Large table: sort ALL rows first, then cap display at 3000
+            app.show_items()
+            self._pump(app)
+            orig_list = app.db.list_items
+            fake = []
+            for i in range(3505):
+                fake.append({
+                    "code": f"T{i:04d}", "description": f"Item {i}", "department": "1",
+                    "category_code": "C", "brand_code": "B", "unit_cost": None,
+                    "unit_srp": None if i == 0 else float(3505 - i),
+                    "qty_on_hand": i, "active": "Y", "item_int": i, "source_db": "CoPOS",
+                })
+            app.db.list_items = lambda search="": list(fake)
+            try:
+                app._sort_states["items"] = {"col": None, "desc": False}
+                app._sort_items_by_heading("srp")
+                self._pump(app)
+                rows = app.refresh_items()
+                self.assertEqual(len(rows), 3505)
+                vals = [r["unit_srp"] for r in rows]
+                self.assertIsNone(vals[-1])
+                non = [v for v in vals if v is not None]
+                self.assertEqual(non, sorted(non))
+                children = app.items_tree.get_children()
+                self.assertEqual(len(children), 3000)
+                first_vals = app.items_tree.item(children[0], "values")
+                last_vals = app.items_tree.item(children[-1], "values")
+                self.assertEqual(first_vals[6], sim_app._money(rows[0]["unit_srp"]))
+                self.assertEqual(last_vals[6], sim_app._money(rows[2999]["unit_srp"]))
+                self.assertIn("3505 item(s) found (showing first 3000)",
+                              app.items_count_label.cget("text"))
+            finally:
+                app.db.list_items = orig_list
+                app._sort_states["items"] = {"col": None, "desc": False}
+        finally:
+            app._on_close()
+
     def test_gui_keyboard_escape_and_keypad_enter(self):
         import sim_app
         app_dir = os.path.join(self.tmp, "databases")
