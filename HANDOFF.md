@@ -26,10 +26,12 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 
 ## Current state (2026-12-19)
 
+**Clean adapter contract:** see [`../copos-bridge/docs/ADAPTER_CONTRACT.md`](../copos-bridge/docs/ADAPTER_CONTRACT.md) for layouts, current+legacy App-source field maps, synthetic fixture packs (`fixtures/pack-basic`, `fixtures/pack-edge`), and the local pre-write backup/ledger/restore contract (owned by `copos-bridge`).
+
 - Working tree on `main`, docs current with a concise **Features** list in
   `README.md` and architecture/verification here.
 - Tests: `test_copos_sim.py` **42 tests pass** (all 42 under `xvfb-run`;
-  6 GUI/display subtests skip headless). Companion `copos-bridge` **42 tests
+  6 GUI/display subtests skip headless). Companion `copos-bridge` **48 tests
   pass** (2 skips headless) and integration test **1 pass**.
 - **Code audit (2026-12-19):** reviewed dynamic SQL (allowlisted columns),
   XLSX import/export, sorting, read-only source guards and CLI/GUI paths; no
@@ -255,7 +257,7 @@ test_copos_sim.py (unittest) ─────       │      ├ copos_codec.py (
     QOH, locations code; asc→desc arrows; search preserves sort; 3,505-row fake
     list asserts sorting before 3,000-row cap and count label)
     (new)
-- Bridge regression: `../copos-bridge` **42 tests pass**, integration test
+- Bridge regression: `../copos-bridge` **48 tests pass**, integration test
   `test_integration_copos_sim` **1 test passes** with this repo.
 - Screenshots under Xvfb inspected with vision: main menu, item database,
   register sale, item editor, app-mode items (read-only banner + Source DB

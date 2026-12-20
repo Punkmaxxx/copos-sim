@@ -42,6 +42,8 @@ bars):
   `spoilage-tracker/web/public/co-pos/lib/xlsx.js`). Web implementation and
   API docs live in `spoilage-tracker/web/README.md` → "CoPOS area".
 
+**Clean adapter contract:** field mappings, file templates, synthetic fixture packs and the reversible pre-write backup/ledger/restore contract live in [`../copos-bridge/docs/ADAPTER_CONTRACT.md`](../copos-bridge/docs/ADAPTER_CONTRACT.md) (GitHub: https://github.com/Punkmaxxx/copos-bridge/blob/main/docs/ADAPTER_CONTRACT.md).
+
 ## Features
 
 - **Blue-screen CoPOS terminal clone** — main menu, register, item/category/location/inventory/pricing/reports/system/other screens with published CoPOS layout and commands.
