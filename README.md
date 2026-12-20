@@ -295,7 +295,7 @@ original register/screens flow.
 | `copos_sources.py` | `AppCatalogSource` (read-only CoPOS-style view over barcode-inventory SQLite databases), `SourceUnavailable`, `default_app_db_dir`, app exports/reports |
 | `copos_sim_cli.py` | Headless CLI with `--source copos|app`, `--app-db`, `sources`, `report`, `count`, `--limit` |
 | `sim_app.py` | Blue-screen COPOS-style Tkinter clone GUI: SOURCE bar, prompt menus, authentic palette, register/items/categories/locations/inventory/pricing/reports/system/other screens, clickable ascending/descending column-heading sorting on all tables (▲/▼, numeric-aware, blanks last) |
-| `test_copos_sim.py` | 38 offline tests incl. app-source, dual-source GUI, CRUD/reports, large import, XLSX import (synthetic workbook writer), heading sorting, Esc/numpad-Enter, current barcode-schema fields |
+| `test_copos_sim.py` | 42 offline tests incl. app-source, dual-source GUI, CRUD/reports, large import, XLSX import (synthetic workbook writer), heading sorting, Esc/numpad-Enter, current barcode-schema fields |
 | `copos-sim.db` | Runtime CoPOS DB (git-ignored) |
 
 ## Known simplifications / limits
