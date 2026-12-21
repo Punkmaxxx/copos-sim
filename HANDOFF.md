@@ -33,7 +33,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 - Tests (current 2026-12-21): `test_copos_sim.py` **42 tests pass** (all 42
   under `xvfb-run`; 6 GUI/display subtests skip headless). Companion
   `copos-bridge` **50 tests pass** (GUI skips headless) and integration test
-  **1 pass**; sibling web suite in `spoilage-tracker/web` **86/86**.
+  **1 pass**; sibling web suite in `spoilage-tracker/web` **88/88**.
 - **Code audit (2026-12-19):** reviewed dynamic SQL (allowlisted columns),
   XLSX import/export, sorting, read-only source guards and CLI/GUI paths; no
   blocking defects found; tests re-run clean (42/42 with `xvfb-run`).
@@ -49,11 +49,11 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
   editor, store constants, counts, exports, TXT/ITMCAT/XLSX imports and source
   switching. Web limits: no TLOG/movement/location/sale-file import, no merge
   or backup download, single tax rate, no local SQLite. Web tests: `npm test`
-  86/86 in `spoilage-tracker/web` (includes `tests/copos.test.mjs`, bridge
+  88/88 in `spoilage-tracker/web` (includes `tests/copos.test.mjs`, bridge
   target/multi-write and category/price-batch/workflow suites plus a synthetic
   `.xlsx` fixture); desktop simulator tests 42. Current production Worker
-  `cfebe02f-ba6a-4515-8dca-8bf717edbb43`, shell cache
-  `spoiled-rotten-shell-v44`. See `spoilage-tracker/web/README.md` → "CoPOS area".
+  `aa8b7270-0b1e-46ae-872a-b8937c4ccfcd`, shell cache
+  `spoiled-rotten-shell-v45`. See `spoilage-tracker/web/README.md` → "CoPOS area".
 - CoPOS 4.1 `.xlsx` Item Database spreadsheet import is supported (`copos_xlsx.py`
   + `CoPOSSim.import_items_xlsx`, auto-detected by `import_file`, CLI `import`
   and GUI 10.6.1). The local default `copos-sim.db` was rebuilt from
@@ -62,7 +62,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
   `backups/copos-sim-demo-before-dec2026.db`. Raw `.xlsx`/`.db` files are
   git-ignored.
 - App database mode reads both current barcode-inventory schema
-- Read-only lookup fallback for barcode-inventory desktop **Populate from CoPOS…** is served from `copos-sim.db` through `../copos-bridge/translator.py` `lookup_copos_items` (SQLite `mode=ro`; code + alt_code matches, no writes; covered by `test_copos_bridge.TestCoposLookupReadOnly`). The cloud web lookup uses `copos-tracker-db` `/api/copos/bridge/lookup` instead; production Worker `cfebe02f-ba6a-4515-8dca-8bf717edbb43`, shell v44, web 86/86.
+- Read-only lookup fallback for barcode-inventory desktop **Populate from CoPOS…** is served from `copos-sim.db` through `../copos-bridge/translator.py` `lookup_copos_items` (SQLite `mode=ro`; code + alt_code matches, no writes; covered by `test_copos_bridge.TestCoposLookupReadOnly`). The cloud web lookup uses `copos-tracker-db` `/api/copos/bridge/lookup` instead; production Worker `aa8b7270-0b1e-46ae-872a-b8937c4ccfcd`, shell v45, web 88/88.
   (`vendor`/`srp`/`cost`/`shelf_stock`/`back_stock`) and legacy rows
   (`manufacturer`/`lowest_price`/`highest_price`). Unit SRP uses positive
   `srp` else the legacy price pair; Unit Cost uses local `cost` when present.
