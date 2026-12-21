@@ -44,6 +44,8 @@ bars):
 
 **Clean adapter contract:** field mappings, file templates, synthetic fixture packs and the reversible pre-write backup/ledger/restore contract live in [`../copos-bridge/docs/ADAPTER_CONTRACT.md`](../copos-bridge/docs/ADAPTER_CONTRACT.md) (GitHub: https://github.com/Punkmaxxx/copos-bridge/blob/main/docs/ADAPTER_CONTRACT.md).
 
+**Current tests (2026-12-21):** simulator `test_copos_sim.py` **42/42**; companion bridge `test_copos_bridge.py` **49/49** + integration **1**; sibling web suite `spoilage-tracker/web` **82/82** (Worker `8a5108a0-e34f-463b-ab4e-eaae9bdc8bf8`, shell `spoiled-rotten-shell-v41`).
+
 ## Features
 
 - **Blue-screen CoPOS terminal clone** — main menu, register, item/category/location/inventory/pricing/reports/system/other screens with published CoPOS layout and commands.
