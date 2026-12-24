@@ -38,6 +38,13 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
   repos are absent). Data modules (`copos_sim_db.py`, `copos_sources.py`,
   `copos_codec.py`, `copos_xlsx.py`) are untouched; `copos_bridge.py` resolves
   sibling repos through `suiteqt.upstream`.
+- **GUI feature wave:** item list uses ExtendedSelection (Ctrl/Shift-click)
+  with multi-select **Delete** (one confirmation for the batch), right-click
+  **Delete selected** / **Export selected as CSV…**, and
+  `export_selected_items_to(path)`. Shared `suiteqt` now includes
+  light/dark/system theme support, `InlineEditDelegate`/menu helpers and the
+  shared Settings dialog (used by other suite apps). Tests:
+  `copos_sim_qt` 39, `suiteqt` 51.
 - **Workflow polish:** QSettings window state, item-search shortcuts +
   match count, Help→Keyboard shortcuts and Help→Health & diagnostics. Tests:
   `copos_sim_qt` 37, `suiteqt` 45.
@@ -52,7 +59,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
   sibling `barcode-inventory/databases` paths preserved; CLI flags unchanged
   (`--db`, `--demo`, `--today`, `--app-db`, `--source`).
 - **Tests (2026-12-24, all green):** `test_copos_sim.py` **42/42** (Xvfb);
-  `copos_sim_qt/tests` **37/37**; `suiteqt/tests` **45/45** (offscreen, temp
+  `copos_sim_qt/tests` **39/39**; `suiteqt/tests` **51/51** (offscreen, temp
   synthetic data, no network):
   `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s copos_sim_qt/tests -q`
   and `… -s suiteqt/tests -q` (run with the PySide6 venv interpreter).
