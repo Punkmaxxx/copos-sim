@@ -34,10 +34,13 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 - **New layout:** `copos_sim_qt/` (`app.py`, `copos_bridge.py`,
   `copos_models.py`, `copos_style.py`, `tests/`), shared `suiteqt/`
   (byte-identical across the four desktop repos) + `suiteqt/tests/` (framework
-  22, workflow UI 14, cross-app integration 4; CoPOS scenarios skip if sibling
+  27, workflow UI 14, cross-app integration 4; CoPOS scenarios skip if sibling
   repos are absent). Data modules (`copos_sim_db.py`, `copos_sources.py`,
   `copos_codec.py`, `copos_xlsx.py`) are untouched; `copos_bridge.py` resolves
   sibling repos through `suiteqt.upstream`.
+- **Workflow polish:** QSettings window state, item-search shortcuts +
+  match count, Help→Keyboard shortcuts and Help→Health & diagnostics. Tests:
+  `copos_sim_qt` 37, `suiteqt` 45.
 - **Table UX + parity fixes:** Status pills (Active/Inactive/ready state),
   copy row/UPC + context menu, toasts, uniform Interactive headings, safe
   totals when a ring cart line's item was deleted (`removed` row). Tests:
@@ -49,7 +52,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
   sibling `barcode-inventory/databases` paths preserved; CLI flags unchanged
   (`--db`, `--demo`, `--today`, `--app-db`, `--source`).
 - **Tests (2026-12-24, all green):** `test_copos_sim.py` **42/42** (Xvfb);
-  `copos_sim_qt/tests` **35/35**; `suiteqt/tests` **40/40** (offscreen, temp
+  `copos_sim_qt/tests` **37/37**; `suiteqt/tests` **45/45** (offscreen, temp
   synthetic data, no network):
   `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s copos_sim_qt/tests -q`
   and `… -s suiteqt/tests -q` (run with the PySide6 venv interpreter).
