@@ -59,7 +59,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
   sibling `barcode-inventory/databases` paths preserved; CLI flags unchanged
   (`--db`, `--demo`, `--today`, `--app-db`, `--source`).
 - **Tests (2026-12-24, all green):** `test_copos_sim.py` **42/42** (Xvfb);
-  `copos_sim_qt/tests` **39/39**; `suiteqt/tests` **51/51** (offscreen, temp
+  `copos_sim_qt/tests` **39/39**; `suiteqt/tests` **53/53** (offscreen, temp
   synthetic data, no network):
   `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s copos_sim_qt/tests -q`
   and `… -s suiteqt/tests -q` (run with the PySide6 venv interpreter).
