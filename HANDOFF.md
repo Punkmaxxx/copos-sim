@@ -26,6 +26,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 
 ## PySide6 desktop UI port-back (2026-12-24 — latest)
 
+- **One consistent dropdown arrow (2026-12-25):** shared `suiteqt/theme.py` gives combo boxes a QSS triangle (`QComboBox::down-arrow`) and menu buttons a matching triangle (`::menu-indicator`, native indicator hidden); `menu_button()` strips literal `▾`/`▼` so exactly one arrow shows. CoPOS Sim keeps its blue terminal QSS and single native combo arrows; tests suiteqt 54/54, sim Qt 39/39.
 - **PLU suffix cross-check for zero-padded UPCs (2026-12-24):** `find_item()` treats numeric codes with **5+ leading zeros** (e.g. `000000050128`) as possible PLU translations when exact/alt/GTIN/PLU matches fail: checks the last 3–6 digits and `.PLU` forms (`50128`, `050128`, `0128`, `128`, `.50128`…). Scanning `000000050128` now resolves CoPOS code `50128` (POTATO SALAD); `000000050111` resolves `50111`; normal GTINs and codes with fewer than five leading zeros are unchanged. Tests: `test_copos_sim.py` **43/43** (Xvfb).
 - **`sim_app.py` launches the PySide6 (Qt 6 Widgets) UI by default** via
   `copos_sim_qt.app.main()`; the Tk module stays importable (`test_copos_sim.py`
