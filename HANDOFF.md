@@ -26,6 +26,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 
 ## PySide6 desktop UI port-back (2026-12-24 — latest)
 
+- **PLU suffix cross-check for zero-padded UPCs (2026-12-24):** `find_item()` treats numeric codes with **5+ leading zeros** (e.g. `000000050128`) as possible PLU translations when exact/alt/GTIN/PLU matches fail: checks the last 3–6 digits and `.PLU` forms (`50128`, `050128`, `0128`, `128`, `.50128`…). Scanning `000000050128` now resolves CoPOS code `50128` (POTATO SALAD); `000000050111` resolves `50111`; normal GTINs and codes with fewer than five leading zeros are unchanged. Tests: `test_copos_sim.py` **43/43** (Xvfb).
 - **`sim_app.py` launches the PySide6 (Qt 6 Widgets) UI by default** via
   `copos_sim_qt.app.main()`; the Tk module stays importable (`test_copos_sim.py`
   imports its classes unchanged) and is the one-release escape hatch
@@ -58,7 +59,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
   read-only App source guards, source switching). Default `copos-sim.db` and
   sibling `barcode-inventory/databases` paths preserved; CLI flags unchanged
   (`--db`, `--demo`, `--today`, `--app-db`, `--source`).
-- **Tests (2026-12-24, all green):** `test_copos_sim.py` **42/42** (Xvfb);
+- **Tests (2026-12-24, all green):** `test_copos_sim.py` **43/43** (Xvfb);
   `copos_sim_qt/tests` **39/39**; `suiteqt/tests` **54/54** (offscreen, temp
   synthetic data, no network):
   `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s copos_sim_qt/tests -q`
@@ -105,7 +106,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
   `backups/copos-sim-demo-before-dec2026.db`. Raw `.xlsx`/`.db` files are
   git-ignored.
 - App database mode reads both current barcode-inventory schema
-- Read-only lookup fallback for barcode-inventory desktop **Populate from CoPOS…** is served from `copos-sim.db` through `../copos-bridge/translator.py` `lookup_copos_items` (SQLite `mode=ro`; code + alt_code matches, no writes; covered by `test_copos_bridge.TestCoposLookupReadOnly`). The cloud web lookup uses `copos-tracker-db` `/api/copos/bridge/lookup` instead; production Worker `0dd55c71-466a-4fc3-9e29-f1ba93097879`, shell v46, web 89/89.
+- Read-only lookup fallback for barcode-inventory desktop **Populate from CoPOS…** is served from `copos-sim.db` through `../copos-bridge/translator.py` `lookup_copos_items` (SQLite `mode=ro`; code + alt_code matches, plus PLU suffix cross-check for 5+ leading-zero UPCs, no writes; covered by `test_copos_bridge.TestCoposLookupReadOnly`). The cloud web lookup uses `copos-tracker-db` `/api/copos/bridge/lookup` instead; live Worker `8edeae1f-91ce-469e-a2e0-4b45f20a9e5c`, shell v55, web 122/122.
   (`vendor`/`srp`/`cost`/`shelf_stock`/`back_stock`) and legacy rows
   (`manufacturer`/`lowest_price`/`highest_price`). Unit SRP uses positive
   `srp` else the legacy price pair; Unit Cost uses local `cost` when present.
