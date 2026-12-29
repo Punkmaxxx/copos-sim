@@ -92,8 +92,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
   end-to-end on disposable D1: login, menus/prompt/Esc, items sort/search/CRUD,
   categories/locations, register sale with sale price + tax, reports, pricing
   editor, store constants, counts, exports, TXT/ITMCAT/XLSX imports and source
-  switching. Web limits: no TLOG/movement/location/sale-file import, no merge
-  or backup download, single tax rate, no local SQLite. Web tests: `npm test`
+  switching. Web parity update (2026-12-28): reports movement/returns/missing-cost/on-sale, movement+TLOG exports, sale/location imports, merge items/categories, replace text, 8.9 price/sale processing, JSON backup download, disk usage, item count, department list, desktop-congruent menus/scope pages; movement/TLOG remain export/report outputs, JSON backup not SQLite, single tax rate, cloud D1. Web tests: `npm test`
   89/89 in `spoilage-tracker/web` (includes `tests/copos.test.mjs`, bridge
   target/multi-write and category/price-batch/workflow suites plus a synthetic
   `.xlsx` fixture); desktop simulator tests 42. Current production Worker
