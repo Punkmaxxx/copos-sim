@@ -24,7 +24,10 @@ Two **data sources** share one UI/CLI surface:
 
 Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 
-## Alphabetical reference database list (2026-12-29 — latest)
+## Shared workflow user permissions sync (2026-12-30 — latest)
+
+- Synced canonical `suiteqt/workflow_ui.py` from `pyside6-conversion` so the simulator workflow Users dialog shows the grouped per-user permission toggles/reset behavior. No simulator logic change; tests **44/44** (6 skipped), Qt **39/39**.
+## Alphabetical reference database list (2026-12-29)
 
 - `copos_sources.AppCatalogSource._ordered_db_paths` ignores legacy `order.json` and orders reference database labels alphabetically (case-insensitive), so desktop and web simulator source/database dropdowns are A–Z. The shared `/api/copos/app-source` query sorts `label COLLATE NOCASE`.
 - Tests: `test_copos_sim.py` **44/44** (6 skipped; new `test_app_source_database_labels_are_sorted_alphabetically`).
