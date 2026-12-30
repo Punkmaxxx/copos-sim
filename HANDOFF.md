@@ -24,10 +24,14 @@ Two **data sources** share one UI/CLI surface:
 
 Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
 
-## PySide6 desktop UI port-back (2026-12-24 — latest)
+## Alphabetical reference database list (2026-12-29 — latest)
+
+- `copos_sources.AppCatalogSource._ordered_db_paths` ignores legacy `order.json` and orders reference database labels alphabetically (case-insensitive), so desktop and web simulator source/database dropdowns are A–Z. The shared `/api/copos/app-source` query sorts `label COLLATE NOCASE`.
+- Tests: `test_copos_sim.py` **44/44** (6 skipped; new `test_app_source_database_labels_are_sorted_alphabetically`).
+## PySide6 desktop UI port-back (2026-12-24)
 
 - **One consistent dropdown arrow (2026-12-25):** shared `suiteqt/theme.py` gives combo boxes and menu buttons matching bundled arrow images (`QComboBox::down-arrow` / `::menu-indicator`, native indicator hidden, `suiteqt/assets/arrow-{down,up}-{light,dark}.png (the up variants drive QSpinBox/QDoubleSpinBox counters too)`); `menu_button()` strips literal `▾`/`▼` so exactly one arrow shows. CoPOS Sim keeps its blue terminal QSS and single native combo arrows; tests suiteqt 54/54, sim Qt 39/39.
-- **PLU reference cross-check for zero-padded UPCs (2026-12-28):** `find_item()` treats numeric codes with **5+ leading zeros** as possible PLU translations when exact/alt/GTIN/PLU matches fail: checks last 3–6 digits, `.PLU` forms AND the scale-style PLU reference prefix dropping one trailing digit from significant 4/6/8-digit forms (`000000800235 → 80023`, `000000506670 → 50667`, `000000003032 → 303`). Scanning those resolves CoPOS `80023` / `50667` / `303`; prior examples `000000050128 → 50128`, `000000050111 → 50111` still pass; normal GTINs and codes with fewer than five leading zeros are unchanged. Tests: `test_copos_sim.py` **43/43**.
+- **PLU reference cross-check for zero-padded UPCs (2026-12-28):** `find_item()` treats numeric codes with **5+ leading zeros** as possible PLU translations when exact/alt/GTIN/PLU matches fail: checks last 3–6 digits, `.PLU` forms AND the scale-style PLU reference prefix dropping one trailing digit from significant 4/6/8-digit forms (`000000800235 → 80023`, `000000506670 → 50667`, `000000003032 → 303`). Scanning those resolves CoPOS `80023` / `50667` / `303`; prior examples `000000050128 → 50128`, `000000050111 → 50111` still pass; normal GTINs and codes with fewer than five leading zeros are unchanged. Tests: `test_copos_sim.py` **44/44**.
 - **`sim_app.py` launches the PySide6 (Qt 6 Widgets) UI by default** via
   `copos_sim_qt.app.main()`; the Tk module stays importable (`test_copos_sim.py`
   imports its classes unchanged) and is the one-release escape hatch
@@ -60,7 +64,7 @@ Not affiliated with CoPOS. No CoPOS code, binaries or templates are bundled.
   read-only App source guards, source switching). Default `copos-sim.db` and
   sibling `barcode-inventory/databases` paths preserved; CLI flags unchanged
   (`--db`, `--demo`, `--today`, `--app-db`, `--source`).
-- **Tests (2026-12-24, all green):** `test_copos_sim.py` **43/43** (Xvfb);
+- **Tests (2026-12-24, all green):** `test_copos_sim.py` **44/44** (Xvfb);
   `copos_sim_qt/tests` **39/39**; `suiteqt/tests` **54/54** (offscreen, temp
   synthetic data, no network):
   `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s copos_sim_qt/tests -q`
