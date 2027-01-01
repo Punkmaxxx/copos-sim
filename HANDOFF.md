@@ -114,7 +114,7 @@ Built from the public CoPOS corpus catalogued in the `copos-system-master` skill
   89/89 in `spoilage-tracker/web` (includes `tests/copos.test.mjs`, bridge
   target/multi-write and category/price-batch/workflow suites plus a synthetic
   `.xlsx` fixture); desktop simulator tests 42. Current production Worker
-  `0dd55c71-466a-4fc3-9e29-f1ba93097879`, shell cache
+  `redacted-id`, shell cache
   `spoiled-rotten-shell-v46`. See `spoilage-tracker/web/README.md` → "CoPOS area".
 - CoPOS 4.1 `.xlsx` Item Database spreadsheet import is supported (`copos_xlsx.py`
   + `CoPOSSim.import_items_xlsx`, auto-detected by `import_file`, CLI `import`
@@ -124,7 +124,7 @@ Built from the public CoPOS corpus catalogued in the `copos-system-master` skill
   `backups/copos-sim-demo-before-dec2026.db`. Raw `.xlsx`/`.db` files are
   git-ignored.
 - App database mode reads both current barcode-inventory schema
-- Read-only lookup fallback for barcode-inventory desktop **Populate from CoPOS…** is served from `copos-sim.db` through `../copos-bridge/translator.py` `lookup_copos_items` (SQLite `mode=ro`; code + alt_code matches, plus PLU suffix cross-check for 5+ leading-zero UPCs, no writes; covered by `test_copos_bridge.TestCoposLookupReadOnly`). The cloud web lookup uses `copos-tracker-db` `/api/copos/bridge/lookup` instead; live Worker `8edeae1f-91ce-469e-a2e0-4b45f20a9e5c`, shell v55, web 122/122.
+- Read-only lookup fallback for barcode-inventory desktop **Populate from CoPOS…** is served from `copos-sim.db` through `../copos-bridge/translator.py` `lookup_copos_items` (SQLite `mode=ro`; code + alt_code matches, plus PLU suffix cross-check for 5+ leading-zero UPCs, no writes; covered by `test_copos_bridge.TestCoposLookupReadOnly`). The cloud web lookup uses `copos-tracker-db` `/api/copos/bridge/lookup` instead; live Worker `redacted-id`, shell v55, web 122/122.
   (`vendor`/`srp`/`cost`/`shelf_stock`/`back_stock`) and legacy rows
   (`manufacturer`/`lowest_price`/`highest_price`). Unit SRP uses positive
   `srp` else the legacy price pair; Unit Cost uses local `cost` when present.
